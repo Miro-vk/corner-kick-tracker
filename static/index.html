@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,"><title>Corner kick tracker</title>
+<style>
+:root{--ink:#1c2420;--mut:#5b665f;--line:#d5dbd4;--bg:#f6f8f4;--card:#fff;--acc:#14532d;--A:#c026d3;--B:#0891b2;--other:#6b7280}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+header{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+h1{font-size:17px;margin:0 auto 0 0}h2{font-size:15px;margin:0 0 6px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 370px;gap:14px;padding:14px}
+@media(max-width:980px){main{grid-template-columns:minmax(0,1fr)}}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
+button,select,input,textarea{font:inherit;color:inherit;border:1px solid #aeb8b0;border-radius:6px;background:#fff;padding:6px 10px}
+button{cursor:pointer}button:hover{background:#eef3ec}button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+:focus-visible{outline:3px solid #86b799;outline-offset:1px}
+canvas{width:100%;display:block;background:#222b26;border-radius:6px;touch-action:none;cursor:crosshair}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.mut{color:var(--mut);font-size:13px}
+#msg{min-height:22px;margin:8px 0 0}#msg.err{color:#b42318}label{font-size:13px;color:var(--mut)}
+textarea,input[type=text]{width:100%}#mini circle{cursor:pointer}#mini{width:100%;background:#f4f7f2;border-radius:6px}
+#lib{list-style:none;margin:0;padding:0}#lib li{display:flex;justify-content:space-between;gap:8px;align-items:center;border-top:1px solid var(--line);padding:6px 0}
+[hidden]{display:none!important}
+</style></head><body>
+<header><h1>Corner kick tracker</h1>
+<input type="file" id="file" accept="image/*,video/*" aria-label="Load a screenshot or clip">
+<a id="rep" href="/report" target="_blank" rel="noopener">Open report</a></header>
+<main><div>
+<section>
+<div class="row" id="modes" role="group" aria-label="Step">
+<button data-m="mark" class="on">1. Markings</button><button data-m="player">2. Players</button>
+<button data-m="run">3. Runs</button><button data-m="ball">4. Delivery</button>
+<span style="flex:1"></span><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit">Fit</button></div>
+<canvas id="cv" width="1280" height="720" aria-label="Frame"></canvas>
+<div class="row" id="vid" hidden><label for="t">Time</label><input type="range" id="t" min="0" step="0.04" style="flex:1"><output id="tv">0.00 s</output>
+<button id="back">−1 frame</button><button id="fwd">+1 frame</button></div>
+<p id="msg" role="status">Load a screenshot of a corner, or a short clip, to begin.</p>
+</section></div>
+<div>
+<section id="pmark"><h2>Markings</h2><p class="mut">Pick a dot, then click the same spot in the frame. Left and right are as you face the goal. Four or more, not all on one line.</p>
+<svg id="mini" viewBox="-24 -4 48 24" role="group" aria-label="Pitch markings"></svg>
+<div class="row"><span id="mname" class="mut"></span><button id="mdel">Remove this one</button></div><p id="acc" class="mut"></p></section>
+<section id="pplayer" hidden><h2>Players</h2><p class="mut">Click the grass between a player's feet to add one. Click a dot to select it, drag to move it.</p>
+<div class="row"><button id="find">Find players</button></div>
+<div class="row" role="group" aria-label="Team"><button data-t="A">Team A</button><button data-t="B">Team B</button><button data-t="other">Keeper / ref</button><button id="pdel">Delete</button></div>
+<div class="row"><label for="lab">Label</label><input id="lab" type="text" maxlength="12" style="width:110px"><label><input type="checkbox" id="taker"> Taker</label></div></section>
+<section id="prun" hidden><h2>Runs</h2><p class="mut">Drag from a player to where they were at first contact. Zoom in if it is crowded.</p>
+<div class="row"><button id="rdel">Clear this run</button></div>
+<div id="trk" hidden><p class="mut">Or follow everyone automatically. Move the slider to first contact and press Track. This replaces the current players.</p><button id="track">Track runs</button></div></section>
+<section id="pball" hidden><h2>Delivery</h2><p class="mut">Click the grass under the ball at first contact.</p></section>
+<section><h2>This corner</h2><div id="dia"></div>
+<div class="row"><label for="side">From the</label><select id="side"><option value="L">left</option><option value="R">right</option></select>
+<label for="att">Attacking</label><select id="att"><option value="A">Team A</option><option value="B">Team B</option></select></div>
+<div class="row"><select id="swing" aria-label="Swing"><option value="">Swing?</option><option>inswinging</option><option>outswinging</option><option>straight</option></select>
+<select id="out" aria-label="Outcome"><option value="">Outcome?</option><option>goal</option><option>shot</option><option>first contact won</option><option>cleared</option></select></div>
+<label for="notes">Notes, such as blocks or decoys</label><textarea id="notes" rows="2"></textarea>
+<div class="row"><button id="save">Save corner</button></div></section>
+<section><h2>Saved corners</h2><ul id="lib"></ul>
+<label for="team">Team on the report</label><input type="text" id="team"><label for="sug">Your suggestion</label><textarea id="sug" rows="2"></textarea></section>
+</div></main>
+<script>
+const $=q=>document.querySelector(q),$$=q=>[...document.querySelectorAll(q)];
+const cv=$('#cv'),g=cv.getContext('2d'),COL={A:'#c026d3',B:'#0891b2',other:'#6b7280'};
+let img=null,file=null,vid=null,mode='mark',marks={},cur='box_L',clicks={},fit=null,players=[],sel=-1,ball=null,detected=[],
+ view={x:0,y:0,s:1},kick=0,busy=false,drag=null;
+const NAMES={box_goal:'Penalty box meets goal line',box:'Penalty box corner',six_goal:'Six-yard box meets goal line',six:'Six-yard box corner',post:'Goalpost base',d:'D meets the box line'};
+const nm=k=>k==='spot'?'Penalty spot':NAMES[k.slice(0,-2)]+(k.endsWith('L')?', left':', right');
+function say(t,e){$('#msg').textContent=t;$('#msg').className=e?'err':''}
+async function api(u,o){const r=await fetch(u,o);if(!r.ok){let d;try{d=(await r.json()).detail}catch{}throw Error(typeof d==='string'?d:'Something went wrong. Check the terminal.')}return r}
+const post=(u,b)=>api(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+function ap(M,x,y){const w=M[2][0]*x+M[2][1]*y+M[2][2];return w>1e-9?[(M[0][0]*x+M[0][1]*y+M[0][2])/w,(M[1][0]*x+M[1][1]*y+M[1][2])/w]:null}
+const m2p=p=>fit&&ap(fit.G,p.x,p.y),p2m=(u,v)=>{const q=fit&&ap(fit.H,u,v);return q&&{x:q[0],y:q[1]}};
+const scr=([u,v])=>[(u-view.x)*view.s,(v-view.y)*view.s];
+function fitView(){if(!img)return;cv.width=1280;cv.height=Math.round(1280*img.height/img.width);view={x:0,y:0,s:1280/img.width};draw()}
+function zoom(k,cx=cv.width/2,cy=cv.height/2){if(!img)return;const u=view.x+cx/view.s,v=view.y+cy/view.s;view.s=Math.min(12,Math.max(1280/img.width,view.s*k));view.x=u-cx/view.s;view.y=v-cy/view.s;clamp();draw()}
+function clamp(){view.x=Math.max(0,Math.min(view.x,img.width-cv.width/view.s));view.y=Math.max(0,Math.min(view.y,img.height-cv.height/view.s))}
+function dot(p,c,r,hi){g.beginPath();g.arc(...p,r,0,7);g.fillStyle=c;g.fill();g.lineWidth=hi?4:2;g.strokeStyle=hi?'#facc15':'#fff';g.stroke()}
+function draw(){g.clearRect(0,0,cv.width,cv.height);if(!img)return;
+ g.drawImage(img,view.x,view.y,cv.width/view.s,cv.height/view.s,0,0,cv.width,cv.height);
+ if(fit){g.strokeStyle='#ff4fd8';g.lineWidth=1.5;for(const l of fit.overlay){g.beginPath();l.forEach((p,i)=>i?g.lineTo(...scr(p)):g.moveTo(...scr(p)));g.stroke()}}
+ if(mode==='mark')for(const k in clicks){const p=scr(clicks[k]);dot(p,'#ff4fd8',5,k===cur)}
+ else{players.forEach((p,i)=>{const a=m2p(p);if(!a)return;const s=scr(a);if(p.end){const e=m2p(p.end);if(e){g.beginPath();g.moveTo(...s);g.lineTo(...scr(e));g.strokeStyle=COL[p.team];g.lineWidth=3;g.stroke();g.beginPath();g.arc(...scr(e),4,0,7);g.fillStyle=COL[p.team];g.fill()}}dot(s,COL[p.team],7,i===sel)});
+  if(ball){const b=m2p(ball);b&&dot(scr(b),'#111',6,mode==='ball')}}}
+let dt;function diagram(){clearTimeout(dt);dt=setTimeout(async()=>{try{$('#dia').innerHTML=await(await post('/api/diagram',corner())).text()}catch(e){say(e.message,1)}},120)}
+const corner=()=>({side:$('#side').value,attacking:$('#att').value,players:players.map(({x,y,team,label,taker,end,source})=>({x,y,team,label:label||'',taker:!!taker,end:end||null,source:source||'added'})),delivery:ball,swing:$('#swing').value,outcome:$('#out').value,notes:$('#notes').value,match:file?file.name:'',detected});
+function setMode(m){mode=m;$$('#modes [data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m===m));for(const k of['mark','player','run','ball'])$('#p'+k).hidden=k!==m;
+ if(m!=='mark'&&!fit)say('Click at least four markings first, so positions can be worked out.',1);else say({mark:'Pick a marking on the small pitch, then click it in the frame.',player:'Find players, then fix any mistakes.',run:'Drag from a player to where the run ended.',ball:'Click under the ball at first contact.'}[m]);draw()}
+function mini(){const s=$('#mini');let h='';for(const l of marks.lines||[])h+=`<polyline points="${l.map(p=>p[1]+','+p[0]).join(' ')}" fill="none" stroke="#9aa894" stroke-width=".2"/>`;
+ for(const k in marks.marks||{}){const[x,y]=marks.marks[k];h+=`<circle data-k="${k}" tabindex="0" role="button" aria-label="${nm(k)}" cx="${y}" cy="${x}" r="${k===cur?1.15:.85}" fill="${clicks[k]?'#c026a3':'#fff'}" stroke="${k===cur?'#14532d':'#66736a'}" stroke-width="${k===cur?.45:.22}"/>`}s.innerHTML=h;$('#mname').textContent=nm(cur)}
+$('#mini').onclick=e=>{const k=e.target.dataset.k;if(k){cur=k;mini();draw()}};$('#mini').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.target.dataset.k&&(cur=e.target.dataset.k,mini(),draw())}};
+let fitNo=0;async function refit(){const n=++fitNo;mini();if(Object.keys(clicks).length<4){fit=null;$('#acc').textContent=`${Object.keys(clicks).length} of 4 needed`;draw();return}
+ try{const r=await(await post('/api/fit',{clicks})).json();if(n!==fitNo)return;fit=r;const e=Object.entries(r.errors);if(e.length){const w=e.sort((a,b)=>b[1]-a[1])[0],v=e.map(x=>x[1]).sort((a,b)=>a-b),md=v[v.length>>1];$('#acc').textContent=`Typical error ${md.toFixed(2)} m. Least certain: ${nm(w[0])}, ${w[1].toFixed(2)} m.`;say(w[1]>2?`Check "${nm(w[0])}". It disagrees with the others.`:'The pink lines should sit on the real ones.',w[1]>2)}else{$('#acc').textContent='Add a fifth marking to measure the accuracy.';say('The pink lines should sit on the real ones.')}}
+ catch(x){if(n!==fitNo)return;fit=null;$('#acc').textContent='';say(x.message,1)}draw()}
+$('#mdel').onclick=()=>{delete clicks[cur];refit()};
+function pos(e){const r=cv.getBoundingClientRect(),k=cv.width/r.width,x=(e.clientX-r.left)*k,y=(e.clientY-r.top)*k;return{x,y,u:view.x+x/view.s,v:view.y+y/view.s}}
+function near(p){let b=-1,d=14;players.forEach((q,i)=>{const a=m2p(q);if(!a)return;const s=scr(a),z=Math.hypot(s[0]-p.x,s[1]-p.y);if(z<d){d=z;b=i}});return b}
+function pick(i){sel=i;const p=players[i];$('#lab').value=p?.label||'';$('#taker').checked=!!p?.taker;$$('[data-t]').forEach(b=>b.classList.toggle('on',p?.team===b.dataset.t))}
+cv.onpointerdown=e=>{if(!img||busy)return;const p=pos(e);cv.setPointerCapture(e.pointerId);drag={p,vx:view.x,vy:view.y,i:mode==='player'||mode==='run'?near(p):-1,moved:false}};
+cv.onpointermove=e=>{if(!drag)return;const p=pos(e);if(!drag.moved&&Math.hypot(p.x-drag.p.x,p.y-drag.p.y)<5)return;drag.moved=true;if(drag.i>=0){const q=p2m(p.u,p.v);if(q&&mode==='run'){if(sel!==drag.i)pick(drag.i);players[drag.i].end=q}else if(q){Object.assign(players[drag.i],q);if(players[drag.i].source==='found')players[drag.i].source='moved'}}else{view.x=drag.vx-(p.x-drag.p.x)/view.s;view.y=drag.vy-(p.y-drag.p.y)/view.s;clamp()}draw()};
+cv.onpointercancel=()=>drag=null;
+cv.onpointerup=e=>{if(!drag)return;const d=drag;drag=null;if(d.moved){if(d.i>=0)diagram();return}const p=d.p;
+ if(mode==='mark'){clicks[cur]=[p.u,p.v];const o=Object.keys(marks.marks);refit();return}
+ const q=p2m(p.u,p.v);if(!q){say(fit?'That spot is not on the pitch.':'Click at least four markings first.',1);return}
+ if(mode==='player'){if(d.i>=0)pick(d.i);else{players.push({...q,team:$('[data-t].on')?.dataset.t||'A',source:'added'});pick(players.length-1)}}
+ if(mode==='run'){const i=near(p);if(i>=0&&i!==sel)pick(i);else if(sel>=0)players[sel].end=q;else say('Select a player first.',1)}
+ if(mode==='ball')ball=q;draw();diagram()};
+cv.addEventListener('wheel',e=>{if(!img)return;e.preventDefault();const p=pos(e);zoom(e.deltaY<0?1.15:1/1.15,p.x,p.y)},{passive:false});
+$('#zin').onclick=()=>zoom(1.5);$('#zout').onclick=()=>zoom(1/1.5);$('#zfit').onclick=fitView;
+$$('#modes [data-m]').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
+$$('[data-t]').forEach(b=>b.onclick=()=>{if(players[sel]){players[sel].team=b.dataset.t;pick(sel);draw();diagram()}else $$('[data-t]').forEach(x=>x.classList.toggle('on',x===b))});
+$('#pdel').onclick=()=>{if(sel>=0){players.splice(sel,1);pick(-1);draw();diagram()}};
+$('#rdel').onclick=()=>{if(players[sel]){delete players[sel].end;draw();diagram()}};
+$('#lab').oninput=()=>{if(players[sel]){players[sel].label=$('#lab').value;diagram()}};$('#taker').onchange=()=>{if(players[sel]){players[sel].taker=$('#taker').checked;diagram()}};
+['side','att','swing','out'].forEach(i=>$('#'+i).onchange=diagram);
+async function work(btn,t,fn){if(busy)return;busy=true;const o=btn.textContent;btn.textContent='Working…';say(t);try{await fn()}catch(e){say(e.message,1)}busy=false;btn.textContent=o;draw()}
+$('#find').onclick=()=>{if(!fit)return say('Click at least four markings first.',1);work($('#find'),'Looking for players. This takes a few seconds.',async()=>{const f=new FormData;f.append('clicks',JSON.stringify(clicks));if(vid){f.append('vid',vid.id);f.append('t',kick)}else f.append('file',file);
+ const r=await(await api('/api/detect',{method:'POST',body:f})).json();detected=r.players;players=r.players.map(p=>({x:p.x,y:p.y,team:p.team,source:'found'}));pick(-1);say(`Found ${players.length}. Add anyone missed and check the teams, especially in the crowd.`);diagram()})};
+$('#track').onclick=()=>{if(!fit)return say('Click at least four markings first.',1);const c=+$('#t').value;work($('#track'),`Following players for ${(c-kick).toFixed(1)} seconds of video. Allow a minute or two.`,async()=>{const r=await(await post('/api/track',{vid:vid.id,clicks,kick,contact:c})).json();
+ players=r.players.map(p=>({x:p.x,y:p.y,team:p.team,end:p.end,source:'found'}));detected=r.players;pick(-1);const n=r.players.filter(p=>p.partial).length;$('#t').value=kick;await show(kick);say(`Followed ${players.length} players.`+(n?` ${n} were only seen for part of the time, so check them.`:''));diagram()})};
+function reset(){clicks={};fit=null;players=[];sel=-1;ball=null;detected=[];$('#notes').value='';$('#swing').value='';$('#out').value='';$('#acc').textContent='';mini();setMode('mark');diagram()}
+async function show(t){$('#tv').textContent=(+t).toFixed(2)+' s';const i=new Image;i.src=`/api/video/${vid.id}/frame?t=${t}`;await i.decode();const same=img&&img.width===i.width;img=i;same?draw():fitView()}
+$('#file').onchange=async e=>{file=e.target.files[0];if(!file)return;reset();vid=null;img=null;try{if(file.type.startsWith('video')){say('Loading the clip.');const f=new FormData;f.append('file',file);vid=await(await api('/api/video',{method:'POST',body:f})).json();kick=0;$('#t').max=vid.seconds;$('#t').value=0;await show(0);say('Move to the moment of the kick, then click the markings.')}
+ else{const i=new Image;i.src=URL.createObjectURL(file);await i.decode();img=i;fitView();say('Pick a marking on the small pitch, then click it in the frame.')}}catch(x){say(x.message||'That file could not be opened.',1)}$('#vid').hidden=$('#trk').hidden=!vid};
+let st;async function seek(t){t=Math.max(0,Math.min(vid.seconds,t));$('#t').value=t;clearTimeout(st);st=setTimeout(async()=>{try{await show(t);if(!Object.keys(clicks).length)kick=t;else if(mode!=='run'&&Math.abs(t-kick)>.01){say('Your markings belong to the kick frame, so they were cleared for this one.');clicks={};fit=null;players=[];kick=t;refit()}}catch(e){say(e.message,1)}},100)}
+$('#t').oninput=()=>seek(+$('#t').value);$('#back').onclick=()=>seek(+$('#t').value-1/vid.fps);$('#fwd').onclick=()=>seek(+$('#t').value+1/vid.fps);
+async function lib(){const c=await(await api('/api/corners')).json();const u=$('#lib');u.replaceChildren(...c.map((x,i)=>{const l=document.createElement('li'),s=document.createElement('span'),b=document.createElement('button');s.textContent=`${i+1}. From the ${x.side==='L'?'left':'right'}, ${x.players.length} players${x.outcome?', '+x.outcome:''}`;b.textContent='Delete';b.setAttribute('aria-label','Delete corner '+(i+1));b.onclick=async()=>{if(b.textContent==='Delete'){b.textContent='Really delete?';return}await api('/api/corners/'+x.id,{method:'DELETE'});lib()};l.append(s,b);return l}));if(!c.length)u.innerHTML='<li class="mut">None yet.</li>'}
+$('#save').onclick=()=>work($('#save'),'Saving.',async()=>{await post('/api/corners',corner());await lib();say('Saved. Load the next corner when you are ready.')});
+function rep(){$('#rep').href='/report?'+new URLSearchParams({team:$('#team').value,note:$('#sug').value})}$('#team').oninput=$('#sug').oninput=rep;
+(async()=>{marks=await(await api('/api/marks')).json();mini();lib();diagram()})().catch(e=>say(e.message,1));
+</script></body></html>
