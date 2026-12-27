@@ -8,6 +8,7 @@ ball kids and photographers, because their feet are not on the pitch.
 from __future__ import annotations
 
 import hashlib
+import sys
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,14 +45,28 @@ def download() -> Path:
     return WEIGHTS
 
 
+def _engine(path):
+    """OpenVINO if it is installed (much faster on most CPUs), otherwise ONNX Runtime."""
+    try:
+        # OpenVINO reports usage to Google Analytics unless this module is missing.
+        sys.modules.setdefault("openvino_telemetry", None)
+        import openvino as ov
+        net = ov.Core().compile_model(path, "CPU", {"PERFORMANCE_HINT": "LATENCY"})
+        return (lambda x: net(x)[0]), "openvino"
+    except Exception:
+        import onnxruntime as ort
+        net = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+        name = net.get_inputs()[0].name
+        return (lambda x: net.run(None, {name: x})[0]), "onnxruntime"
+
+
 class Detector:
     def __init__(self, path: Path = WEIGHTS):
         if not Path(path).exists():
             raise FileNotFoundError(
                 "The detection model is missing. Run: python -m cornertracker.detect"
             )
-        import onnxruntime as ort
-        self.net = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        self.net, self.engine = _engine(str(path))
         g = [np.stack(np.meshgrid(np.arange(SIZE // s), np.arange(SIZE // s)), -1).reshape(-1, 2)
              for s in (8, 16, 32)]
         self.grid = np.vstack(g)
@@ -65,17 +80,22 @@ class Detector:
                            interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_LINEAR)
         pad[: small.shape[0], : small.shape[1]] = small
         blob = pad.transpose(2, 0, 1)[None].astype(np.float32)
-        out = self.net.run(None, {self.net.get_inputs()[0].name: blob})[0][0]
+        out = self.net(blob)[0]
         score = out[:, 4] * out[:, 5]  # objectness x "person"
         keep = score > min_score
         c = (out[keep, :2] + self.grid[keep]) * self.stride[keep] / r
         s = np.exp(out[keep, 2:4]) * self.stride[keep] / r
         return np.c_[c - s / 2, c + s / 2], score[keep]
 
-    def __call__(self, frame, pitch: PitchMap | None = None, min_score=0.25, iou=0.55):
+    def __call__(self, frame, pitch: PitchMap | None = None, min_score=0.25, iou=0.55, near=None):
+        """Search the penalty area, or with `near`, only around those boxes (much faster)."""
         h, w = frame.shape[:2]
-        boxes, scores = self._run(frame, min_score)
-        for x0, y0, x1, y1 in _tiles(w, h, pitch):
+        if near is not None and len(near):
+            boxes, scores, tiles = np.zeros((0, 4)), np.zeros(0), _cover(near, w, h)
+        else:
+            boxes, scores = self._run(frame, min_score)
+            tiles = _tiles(w, h, pitch)
+        for x0, y0, x1, y1 in tiles:
             b, s = self._run(frame[y0:y1, x0:x1], min_score)
             # A box cut off by a tile edge is a partial player. The next tile,
             # or the full frame, sees the whole one.
@@ -87,6 +107,42 @@ class Detector:
         keep = nms(boxes, scores, iou)
         dets = [Detection(tuple(map(float, boxes[i])), float(scores[i])) for i in keep]
         return on_pitch(dets, pitch) if pitch else dets
+
+
+def _cover(boxes, w, h):
+    """A few square tiles that between them hold every box, chosen greedily."""
+    b = np.asarray(boxes, float)
+    tall = b[:, 3] - b[:, 1]
+    # Big enough to hold several players, small enough that the smallest still
+    # comes out about 40 px tall once the tile is resized for the network.
+    size = int(np.clip(min(11 * np.median(tall), SIZE / 30 * tall.min()), 256, min(w, h)))
+    pad = .35 * tall[:, None]
+    b = np.c_[b[:, :2] - pad, b[:, 2:] + pad]
+    b = np.clip(b, 0, [w, h, w, h])
+    left, tiles = list(range(len(b))), []
+    while left:
+        best, held = None, []
+        for i in left:
+            for j in left:  # tile whose left edge fits box i and top edge fits box j
+                x = min(max(b[i, 0], 0), w - size)
+                y = min(max(b[j, 1], 0), h - size)
+                q = b[left]
+                ok = (q[:, 0] >= x - 1) & (q[:, 1] >= y - 1) & (q[:, 2] <= x + size + 1) & (q[:, 3] <= y + size + 1)
+                got = [k for k, o in zip(left, ok) if o]
+                if len(got) > len(held):
+                    best, held = (x, y), got
+        if not held:  # a box bigger than a tile
+            i = left[0]
+            c = (b[i, :2] + b[i, 2:]) / 2
+            best, held = np.clip(c - size / 2, 0, [w - size, h - size]), [i]
+        else:  # centre the tile on what it holds, to see a little beyond them
+            q = b[held]
+            c = (q[:, :2].min(0) + q[:, 2:].max(0)) / 2
+            best = np.clip(c - size / 2, 0, [w - size, h - size])
+        x, y = int(best[0]), int(best[1])
+        tiles.append((x, y, x + size, y + size))
+        left = [k for k in left if k not in held]
+    return tiles
 
 
 def _tiles(w, h, pitch):

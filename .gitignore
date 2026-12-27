@@ -10,3 +10,4 @@ data/*
 *.mkv
 *.png
 *.jpg
+!samples/*.mp4

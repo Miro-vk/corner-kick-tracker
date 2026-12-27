@@ -1,120 +1,219 @@
 """Step 5b: join detections into runs.
 
 Matching happens in metres on the pitch, so camera movement does not look like
-player movement. Following ByteTrack, confident detections are matched first and
-weak ones are then used to keep existing players alive through a crowd.
+player movement. Each player has a Kalman filter that knows how uncertain every
+sighting is: from a broadcast camera, depth is much less certain than side to
+side. Following ByteTrack, confident detections are matched first and weak ones
+then keep existing players alive through a crowd.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import linear_sum_assignment
 
 MAX_SPEED = 9.5  # m/s
+ACCEL = 5.0      # m/s^2, how sharply players change speed
+GATE = 13.8      # chi-square, 2 degrees of freedom, 99.9%
+NEVER = 1e6
 
 
 @dataclass
 class Track:
     id: int
     t: list[float]
-    xy: list[np.ndarray]
-    votes: dict[str, int] = field(default_factory=dict)
-    v: np.ndarray = field(default_factory=lambda: np.zeros(2))
+    z: list[np.ndarray]                 # sightings
+    R: list[np.ndarray]                 # their covariances
+    votes: dict[str, float] = field(default_factory=dict)
+    box: tuple | None = None
+    s: np.ndarray = None                # x, y, vx, vy
+    P: np.ndarray = None
+
+    def __post_init__(self):
+        if self.s is None:
+            self.s = np.r_[self.z[0], 0, 0]
+            self.P = _blocks(self.R[0], np.eye(2) * 3.0**2)
 
     @property
     def team(self) -> str:
         return max(self.votes, key=self.votes.get) if self.votes else "other"
 
     def predict(self, t):
-        # Trust the speed less the longer a player has been out of sight.
-        dt = t - self.t[-1]
-        return self.xy[-1] + self.v * min(dt, .5)
+        F, Q = _motion(t - self.t[-1])
+        s = F @ self.s
+        speed = np.linalg.norm(s[2:])
+        if speed > MAX_SPEED:
+            s[2:] *= MAX_SPEED / speed
+        return s, F @ self.P @ F.T + Q
 
-    def add(self, t, xy, team):
-        dt = t - self.t[-1]
-        if dt > 0:
-            v = (xy - self.xy[-1]) / dt
-            v *= min(1, MAX_SPEED / (np.linalg.norm(v) + 1e-9))
-            self.v = .75 * self.v + .25 * v
-        self.t.append(t); self.xy.append(xy)
+    def add(self, t, z, R, team, box=None):
+        s, P = self.predict(t)
+        K = P[:, :2] @ np.linalg.inv(P[:2, :2] + R)
+        self.s, self.P = s + K @ (z - s[:2]), P - K @ P[:2]
+        self.t.append(t); self.z.append(z); self.R.append(R)
         self.votes[team] = self.votes.get(team, 0) + 1
+        self.box = box
 
-    def path(self, smooth_s=.15) -> np.ndarray:
-        """Smoothed positions, one row (t, x, y) per sighting."""
-        t, p = np.array(self.t), np.array(self.xy)
-        if len(t) > 3:
-            sig = smooth_s / max(np.median(np.diff(t)), 1e-3)
-            p = gaussian_filter1d(p, sig, axis=0, mode="nearest")
-        return np.c_[t, p]
+    def path(self) -> np.ndarray:
+        """Best estimate at each sighting, one row (t, x, y).
+
+        A filter run forwards then backwards, so every position uses what came
+        after it as well as before.
+        """
+        s, P, fwd = np.r_[self.z[0], 0, 0], _blocks(self.R[0], np.eye(2) * 9.0), []
+        for i in range(len(self.t)):
+            F, Q = _motion(self.t[i] - self.t[i - 1] if i else 0.0)
+            sp, Pp = F @ s, F @ P @ F.T + Q
+            if i:
+                K = Pp[:, :2] @ np.linalg.inv(Pp[:2, :2] + self.R[i])
+                s, P = sp + K @ (self.z[i] - sp[:2]), Pp - K @ Pp[:2]
+            fwd.append((s, P, sp, Pp, F))
+        out = [fwd[-1][0]]
+        for i in range(len(fwd) - 2, -1, -1):
+            s, P = fwd[i][:2]
+            _, _, sp, Pp, F = fwd[i + 1]
+            out.append(s + P @ F.T @ np.linalg.pinv(Pp) @ (out[-1] - sp))
+        return np.c_[self.t, np.array(out[::-1])[:, :2]]
+
+
+def _motion(dt):
+    F = np.eye(4)
+    F[0, 2] = F[1, 3] = dt
+    a = np.array([dt * dt / 2, dt])
+    q = np.outer(a, a) * ACCEL**2
+    return F, np.kron(q, np.eye(2))
+
+
+def _blocks(A, B):
+    P = np.zeros((4, 4))
+    P[:2, :2], P[2:, 2:] = A, B
+    return P
 
 
 class Tracker:
-    def __init__(self, high=.45, patience=.8, slack=.9):
-        self.high, self.patience, self.slack = high, patience, slack
+    def __init__(self, high=.45, patience=1.2):
+        self.high, self.patience = high, patience
         self.live: list[Track] = []
         self.done: list[Track] = []
 
-    def update(self, t, xy, teams, scores):
+    def update(self, t, xy, teams, scores, cov=None, boxes=None):
         xy, scores = np.asarray(xy, float).reshape(-1, 2), np.asarray(scores, float)
-        gone = [k for k in self.live if t - k.t[-1] > self.patience]
-        self.done += gone
+        cov = np.tile(np.eye(2) * .04, (len(xy), 1, 1)) if cov is None else np.asarray(cov)
+        cov = cov + np.eye(2) * .15**2  # feet are never exactly under the player
+        obs = [(xy[i], cov[i], teams[i], boxes[i] if boxes is not None else None) for i in range(len(xy))]
+        self.done += [k for k in self.live if t - k.t[-1] > self.patience]
         self.live = [k for k in self.live if t - k.t[-1] <= self.patience]
-        strong = [i for i in range(len(xy)) if scores[i] >= self.high]
-        weak = [i for i in range(len(xy)) if scores[i] < self.high]
-        left = self._match(t, self.live, strong, xy, teams)
-        unmatched = [k for k in self.live if k.t[-1] < t]
-        self._match(t, unmatched, weak, xy, teams)
+        left = self._match(t, self.live, [i for i in range(len(obs)) if scores[i] >= self.high], obs)
+        rest = [k for k in self.live if k.t[-1] < t]
+        self._match(t, rest, [i for i in range(len(obs)) if scores[i] < self.high], obs)
         for i in left:
-            k = Track(len(self.live) + len(self.done), [t], [xy[i]])
-            k.votes[teams[i]] = 1
-            self.live.append(k)
+            z, R, team, box = obs[i]
+            # A second box on a player who already has one is not a new player.
+            if any(k.t[-1] == t and np.linalg.norm(k.z[-1] - z) < .6 for k in self.live):
+                continue
+            self.live.append(Track(len(self.live) + len(self.done), [t], [z], [R], {team: 1}, box))
 
-    def _match(self, t, tracks, idx, xy, teams):
+    def _match(self, t, tracks, idx, obs):
         if not tracks or not idx:
             return idx
-        cost = np.full((len(tracks), len(idx)), 1e6)
+        cost = np.full((len(tracks), len(idx)), NEVER)
         for a, k in enumerate(tracks):
-            gate = self.slack + MAX_SPEED * (t - k.t[-1]) * .6
-            p = k.predict(t)
+            s, P = k.predict(t)
+            reach = 1.0 + MAX_SPEED * (t - k.t[-1])
             for b, i in enumerate(idx):
-                d = np.linalg.norm(p - xy[i])
-                if d <= gate:
-                    clash = {k.team, teams[i]} == {"A", "B"}
-                    cost[a, b] = d + (1.5 if clash else 0)
+                z, R, team, box = obs[i]
+                d, S = z - s[:2], P[:2, :2] + R
+                m = d @ np.linalg.solve(S, d)
+                if m > GATE or np.linalg.norm(z - k.z[-1]) > reach + 2 * np.sqrt(np.trace(R)):
+                    continue
+                # The usual likelihood cost. The log term stops a lost, very
+                # uncertain track from stealing someone else's detection.
+                c = m + np.log(np.linalg.det(S))
+                if team != k.team:
+                    c += 9 if "other" not in (team, k.team) else 4
+                cost[a, b] = c
+        # Leaving a pair unmatched must beat a poor match, so shift costs down.
         used = set()
-        for a, b in zip(*linear_sum_assignment(cost)):
-            if cost[a, b] < 1e6:
-                tracks[a].add(t, xy[idx[b]], teams[idx[b]])
+        for a, b in zip(*linear_sum_assignment(np.where(cost < NEVER, cost - 100, 0))):
+            if cost[a, b] < NEVER:
+                z, R, team, box = obs[idx[b]]
+                tracks[a].add(t, z, R, team, box)
                 used.add(idx[b])
         return [i for i in idx if i not in used]
 
     def runs(self, min_seconds=.6) -> list[Track]:
-        return [k for k in self.done + self.live if k.t[-1] - k.t[0] >= min_seconds]
+        ks = stitch(self.done + self.live)
+        return [k for k in ks if k.t[-1] - k.t[0] >= min_seconds and len(k.t) >= 4]
 
 
-def follow(frames, pitch, detector, times=None):
+def stitch(tracks, max_gap=1.6):
+    """Join a run that broke off with the one that picks it up again."""
+    tracks = sorted(tracks, key=lambda k: k.t[0])
+    while True:
+        best = None
+        for a in tracks:
+            for b in tracks:
+                gap = b.t[0] - a.t[-1]
+                if a is b or not 0 < gap <= max_gap or {a.team, b.team} == {"A", "B"}:
+                    continue
+                s, P = a.predict(b.t[0])
+                d, S = b.z[0] - s[:2], P[:2, :2] + b.R[0]
+                m = d @ np.linalg.solve(S, d)
+                if m < 6 and np.linalg.norm(d) < 3 and (best is None or m < best[0]):
+                    best = (m, a, b)
+        if best is None:
+            return tracks
+        _, a, b = best
+        for v, n in b.votes.items():
+            a.votes[v] = a.votes.get(v, 0) + n
+        a.t, a.z, a.R, a.s, a.P, a.box = a.t + b.t, a.z + b.z, a.R + b.R, b.s, b.P, b.box
+        tracks = [k for k in tracks if k is not b]
+
+
+def follow(frames, pitch, detector, full_every=6, progress=None):
     """Run detection, teams, camera and tracking over a clip.
 
     `frames` yields (seconds, image) and `pitch` is the map for the first frame.
-    Returns the tracks and the pitch map at the last frame.
+    The whole penalty area is searched every `full_every` frames. In between,
+    only the areas around known players are, which is several times faster.
+    Returns the tracks and the pitch map at each time.
     """
     from .camera import CameraTracker
     from .teams import TeamModel, shirt_colour
     cam = model = None
-    tr = Tracker()
-    for t, img in frames:
+    tr, maps, seen = Tracker(), [], []
+    for n, (t, img) in enumerate(frames):
         if cam is not None:
-            pitch = cam.update(img, last_boxes)
-        dets = detector(img, pitch, min_score=.15)
-        last_boxes = [d.box for d in dets]
+            pitch = cam.update(img, last)
+        near = None
+        if n % full_every and tr.live:
+            near = [_ahead(k, t, pitch) for k in tr.live if t - k.t[-1] < .6 and k.box]
+            near = [b for b in near if b is not None]
+        dets = detector(img, pitch, min_score=.15, near=near)
+        last = [d.box for d in dets]
         if cam is None:
-            cam = CameraTracker(img, pitch, last_boxes)
+            cam = CameraTracker(img, pitch, last)
         cols = [shirt_colour(img, d.box) for d in dets]
-        if model is None:
-            model = TeamModel.fit([c for c, d in zip(cols, dets) if d.score > .25])
+        if n < 4:  # learn the shirts from the first few frames, then lock them
+            seen += [c for c, d in zip(cols, dets) if d.score > .25]
+            new = TeamModel.fit(seen)
+            model = new.like(model) if new and model else new or model
         teams = [model.assign(c) if model else "other" for c in cols]
-        tr.update(t, pitch.to_pitch([d.foot for d in dets]) if dets else [], teams,
-                  [d.score for d in dets])
-    return tr, pitch
+        feet = [d.foot for d in dets]
+        tr.update(t, pitch.to_pitch(feet) if dets else [], teams, [d.score for d in dets],
+                  pitch.spread(feet) if dets else None, last)
+        maps.append((t, pitch))
+        if progress:
+            progress(t)
+    return tr, maps
+
+
+def _ahead(k, t, pitch):
+    """Where a player's box should be now, given their run and the camera."""
+    s, _ = k.predict(t)
+    p = pitch.to_image([s[:2]])[0]
+    if not np.isfinite(p).all():
+        return None
+    x1, y1, x2, y2 = k.box
+    return p[0] - (x2 - x1) / 2, p[1] - (y2 - y1), p[0] + (x2 - x1) / 2, p[1]

@@ -6,7 +6,7 @@ from html import escape
 from .pitch import LINES
 from .routines import ZONES, group, tendencies, typical, zone
 
-ATT, DEF, OTHER, BALL = "#c2410c", "#1d4ed8", "#6b7280", "#111827"
+ATT, DEF, OTHER, BALL = "#d9530f", "#1f4fd8", "#66756e", "#14251f"
 S, W, D = 10, 60, 27  # pixels per metre, metres across, metres deep
 
 
@@ -44,7 +44,10 @@ def svg(corner) -> str:
         if p.get("end"):
             ex, ey = _p(p["end"]["x"], p["end"]["y"])
             if abs(ex - x) + abs(ey - y) > 8:
-                o.append(f'<path d="M{x:.1f} {y:.1f}L{ex:.1f} {ey:.1f}" stroke="{c}" '
+                via = "".join("L%.1f %.1f" % _p(*q[1:]) for q in p.get("path") or []
+                              # near the tip, the arrow needs one clean segment to point along
+                              if abs(q[1] - p["end"]["x"]) + abs(q[2] - p["end"]["y"]) > .7)
+                o.append(f'<path d="M{x:.1f} {y:.1f}{via}L{ex:.1f} {ey:.1f}" stroke="{c}" fill="none" '
                          f'stroke-width="2.5" marker-end="url(#{k})"/>')
         o.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="{c}" stroke="#fff" stroke-width="1.5"/>')
         if p.get("label"):
@@ -73,7 +76,7 @@ def report(corners, team="", note="", source="") -> str:
                      + (f"<br>{escape(c['notes'])}" if c.get("notes") else "") + "</figcaption></figure>")
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(team)} corners</title><style>
+<link rel="icon" href="data:,"><title>{escape(team)} corners</title><style>
 body{{font:15px/1.5 system-ui,sans-serif;color:#111827;max-width:820px;margin:24px auto;padding:0 16px}}
 h1{{font-size:24px;margin:0}}.src{{color:#4b5563;margin:2px 0 16px}}
 .g{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}}

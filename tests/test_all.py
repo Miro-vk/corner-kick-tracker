@@ -1,11 +1,12 @@
 import json
+import time
 
 import cv2
 import numpy as np
 import pytest
 
 import app as web
-from cornertracker import detect, diagram, pitch, routines
+from cornertracker import detect, pitch, routines, track
 from cornertracker.camera import CameraLost, CameraTracker
 from cornertracker.teams import TeamModel, shirt_colour
 from cornertracker.track import follow
@@ -114,6 +115,28 @@ def test_runs_are_recovered(seed):
     assert good >= 10
 
 
+@pytest.mark.skipif(not detect.WEIGHTS.exists(), reason="model not downloaded")
+def test_real_footage():
+    """Real players, real detector, moving camera, positions marked by eye."""
+    root = web.ROOT / "samples"
+    truth = json.loads((root / "university-attack.json").read_text())
+    cap, job = cv2.VideoCapture(str(root / "university-attack.mp4")), {}
+    start = time.time()
+    out = web.run_track(cap, detect.Detector(), pitch.fit(truth["markings"]), 0, 3.76, job)
+    runs = [np.array(p["path"]) for p in out["players"]]
+    good = []
+    for name, p in truth["players"].items():
+        at = {float(t): np.array(q) for t, q in p["metres"].items()}
+        r = min(runs, key=lambda r: np.linalg.norm(r[0, 1:] - at[0.0]) + 5 * r[0, 0])
+        err = max(np.hypot(np.interp(t, r[:, 0], r[:, 1]) - q[0], np.interp(t, r[:, 0], r[:, 2]) - q[1])
+                  for t, q in at.items())
+        if err < 1.5 and r[-1, 0] > 3.4:
+            good.append(name)
+    print("\nreal clip: %d of %d right, %.1f s of work per second of video"
+          % (len(good), len(truth["players"]), (time.time() - start) / 3.76))
+    assert len(good) >= 5
+
+
 # --- step 6 -----------------------------------------------------------------
 ROUTINES = [
     dict(delivery=(4, -4), runs=[((11, -2), (4, -4)), ((12, 1), (6, 0)), ((11, 4), (5, 5)), ((8, -6), (7, -3))]),
@@ -159,6 +182,7 @@ def client(tmp_path, monkeypatch):
 
 def test_save_report_delete(client):
     c = corner(ROUTINES[0], "L", np.random.default_rng(0))
+    c["team"] = "<b>X"
     c["notes"] = "<script>alert(1)</script>"
     r = client.post("/api/corners", json=c)
     assert r.status_code == 200
@@ -186,4 +210,40 @@ def test_video_to_runs(client, tmp_path, monkeypatch):
     assert client.get(f"/api/video/{v['id']}/frame?t=0.5").headers["content-type"] == "image/jpeg"
     r = client.post("/api/track", json=dict(vid=v["id"], clicks=synth.clicks(sc[0][1]), kick=0, contact=2))
     assert r.status_code == 200, r.text
-    assert 10 <= len(r.json()["players"]) <= 16
+    for _ in range(400):
+        j = client.get("/api/job/" + r.json()["job"]).json()
+        assert j["error"] is None
+        if j["result"]:
+            break
+        time.sleep(.05)
+    out = j["result"]
+    assert 10 <= len(out["players"]) <= 14
+    assert len(out["players"][0]["path"]) > 5 and out["maps"][-1]["t"] == pytest.approx(2, abs=.05)
+
+
+def test_saving_again_replaces_and_reports_split_by_team(client):
+    rng = np.random.default_rng(0)
+    c = client.post("/api/corners", json={**corner(ROUTINES[0], "L", rng), "team": "Reds"}).json()
+    client.post("/api/corners", json={**c, "outcome": "goal"})
+    client.post("/api/corners", json={**corner(ROUTINES[1], "R", rng), "team": "Blues"})
+    rows = client.get("/api/corners").json()
+    assert len(rows) == 2 and rows[0]["outcome"] == "goal"
+    assert "Based on 1 corner" in client.get("/report", params={"team": "Reds"}).text
+
+
+def test_search_tiles_hold_every_player():
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        p = rng.uniform([0, 0], [1240, 640], (14, 2))
+        b = np.c_[p, p + [25, 60]]
+        t = np.array(detect._cover(b, 1280, 720))
+        assert all(((t[:, 0] <= q[0]) & (t[:, 1] <= q[1]) & (t[:, 2] >= q[2]) & (t[:, 3] >= q[3])).any() for q in b)
+
+
+def test_a_broken_run_is_joined_up():
+    tr = track.Tracker(patience=.5)
+    for i in range(30):
+        t = i / 10
+        if not 1.0 < t < 1.9:
+            tr.update(t, [(15 - 4 * t, 2.0)], ["A"], [.9])
+    assert len(tr.done + tr.live) == 2 and len(tr.runs()) == 1

@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from cornertracker import diagram, pitch, routines
@@ -23,10 +24,13 @@ from cornertracker.track import follow
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
 STORE = DATA / "corners.json"
-FPS = 8  # frames per second used for tracking
+FPS = 6  # frames per second used for tracking
 app = FastAPI(title="Corner kick tracker")
+app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 _lock = threading.Lock()
 _detector: Detector | None = None
+_busy = threading.Lock()   # one clip at a time
+_jobs: dict[str, dict] = {}
 
 Clicks = dict[str, tuple[float, float]]
 
@@ -41,10 +45,14 @@ class Player(Point):
     label: str = ""
     taker: bool = False
     end: Point | None = None
+    path: list[tuple[float, float, float]] = Field(default_factory=list)  # seconds, x, y
     source: Literal["found", "moved", "added"] = "added"
 
 
 class Corner(BaseModel):
+    id: str = ""
+    team: str = ""
+    seconds: float = 2.0  # from kick to first contact
     side: Literal["L", "R"]
     attacking: Literal["A", "B"]
     players: list[Player]
@@ -175,7 +183,7 @@ class TrackIn(BaseModel):
 
 @app.post("/api/track")
 def track(body: TrackIn):
-    """Follow everyone from the kick frame to first contact."""
+    """Start following everyone from the kick to first contact. Poll /api/job."""
     if not 0.3 <= body.contact - body.kick <= 8:
         raise HTTPException(400, "First contact should be 0.3 to 8 seconds after the kick.")
     try:
@@ -183,30 +191,64 @@ def track(body: TrackIn):
     except ValueError as e:
         raise bad(e)
     cap, net = video(body.vid), detector()
+    if not _busy.acquire(blocking=False):
+        raise HTTPException(409, "Another clip is still being tracked. Try again when it finishes.")
+    jid = uuid.uuid4().hex
+    _jobs.clear()
+    job = _jobs[jid] = {"progress": 0.0, "result": None, "error": None}
+
+    def work():
+        try:
+            job["result"] = run_track(cap, net, m, body.kick, body.contact, job)
+        except (CameraLost, HTTPException) as e:
+            job["error"] = getattr(e, "detail", None) or str(e)
+        except Exception as e:  # the page must hear about it, or it waits forever
+            job["error"] = f"Tracking stopped: {e}"
+            raise
+        finally:
+            cap.release()
+            _busy.release()
+    threading.Thread(target=work, daemon=True).start()
+    return {"job": jid}
+
+
+@app.get("/api/job/{jid}")
+def job(jid: str):
+    if jid not in _jobs:
+        raise HTTPException(404, "That tracking run is no longer here. Start it again.")
+    return _jobs[jid]
+
+
+def run_track(cap, net, m, kick, contact, job) -> dict:
+    length = contact - kick
 
     def frames():
         # Read forward instead of seeking: seeking is slow and can be off by frames.
         fps = cap.get(cv2.CAP_PROP_FPS)
-        img, i, due = grab(cap, body.kick), 0, 0.0
-        while i / fps <= body.contact - body.kick + 1e-6:
-            if i / fps >= due - 1e-6:
+        img, i, due = grab(cap, kick), 0, 0.0
+        while i / fps <= length + 1e-6:
+            last = i / fps + 1 / fps > length  # always include first contact
+            if i / fps >= due - 1e-6 or last:
                 yield i / fps, img
                 due += 1 / FPS
-            ok, img = cap.read()
-            i += 1
-            if not ok:
+            if not cap.grab():
                 return
-    try:
-        tr, last = follow(frames(), m, net)
-    except CameraLost as e:
-        raise bad(e)
-    out, length = [], body.contact - body.kick
+            i += 1
+            if i / fps >= due - 1e-6 or i / fps + 1 / fps > length:
+                ok, img = cap.retrieve()
+                if not ok:
+                    return
+
+    tr, maps = follow(frames(), m, net, progress=lambda t: job.update(progress=min(t / length, 1)))
+    out = []
     for k in tr.runs(min_seconds=min(.6, length * .5)):
         p = k.path()
+        if p[:, 1].min() > 32:  # never came near the box
+            continue
         out.append({"x": p[0, 1], "y": p[0, 2], "team": k.team,
                     "end": {"x": p[-1, 1], "y": p[-1, 2]}, "path": p.round(2).tolist(),
                     "partial": bool(p[0, 0] > .3 or p[-1, 0] < length - .4)})
-    return {"players": out, "overlay": last.overlay()}
+    return {"players": out, "maps": [{"t": t, "G": (q.G / q.G[2, 2]).tolist()} for t, q in maps]}
 
 
 @app.post("/api/diagram")
@@ -223,9 +265,15 @@ def corners():
 def add_corner(c: Corner):
     if not any(p.team == c.attacking for p in c.players):
         raise HTTPException(400, "Mark at least one attacker before saving.")
-    row = {"id": uuid.uuid4().hex, **c.model_dump()}
+    row = {**c.model_dump(), "id": c.id or uuid.uuid4().hex}
     with _lock:
-        save(load() + [row])
+        rows = load()
+        at = [i for i, x in enumerate(rows) if x["id"] == row["id"]]
+        if at:
+            rows[at[0]] = row
+        else:
+            rows.append(row)
+        save(rows)
     return row
 
 
@@ -245,9 +293,9 @@ def groups():
 
 @app.get("/report", response_class=HTMLResponse)
 def report(team: str = "", note: str = "", source: str = ""):
-    rows = load()
+    rows = [c for c in load() if not team or c.get("team", "") == team]
     if not rows:
-        return HTMLResponse("<p>No corners saved yet.</p>")
+        return HTMLResponse("<p>No corners saved for this team yet.</p>")
     return diagram.report(rows, team, note, source)
 
 

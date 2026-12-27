@@ -65,6 +65,12 @@ class TeamModel:
         order = np.argsort(-C[:, 0])
         return cls(C[order], r[order])
 
+    def like(self, other: "TeamModel") -> "TeamModel":
+        """Keep the same A and B as an earlier model of the same teams."""
+        a = np.linalg.norm(self.centres - other.centres, axis=1).sum()
+        b = np.linalg.norm(self.centres[::-1] - other.centres, axis=1).sum()
+        return self if a <= b else TeamModel(self.centres[::-1], self.radius[::-1])
+
     def assign(self, colour) -> str:
         if colour is None:
             return "other"

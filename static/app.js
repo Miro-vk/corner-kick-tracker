@@ -1,0 +1,409 @@
+"use strict";
+const $ = q => document.querySelector(q), $$ = q => [...document.querySelectorAll(q)];
+const cv = $("#cv"), g = cv.getContext("2d"), bd = $("#bd"), vEl = $("#v");
+const COL = {A: "#f26b21", B: "#1f4fd8", other: "#93a49d"};
+const NAMES = {box_goal: "penalty box at the goal line", box: "penalty box corner", six_goal: "six-yard box at the goal line",
+  six: "six-yard box corner", post: "goalpost base", d: "where the D meets the box"};
+const nm = k => k === "spot" ? "penalty spot" : `${k.endsWith("L") ? "left" : "right"} ${NAMES[k.slice(0, -2)]}`;
+
+let marks = {}, lines = [], file = null, still = null;      // still: the kick frame (or the screenshot)
+let clip = null, playable = false;                          // clip: {id, fps, seconds}
+let mode = "mark", cur = "box_L", clicks = {}, fit = null, maps = [];
+let players = [], sel = -1, ball = null, detected = [], openId = "";
+let kick = 0, contact = 2, now = 0, playing = false, busy = false;
+let view = {x: 0, y: 0, s: 1}, drag = null, shown = null;   // shown: server frame when the browser can't play the clip
+
+/* ---------- small helpers ---------- */
+function say(t, err) { $("#msg").textContent = t; $("#msg").className = err ? "err" : ""; }
+async function api(u, o) {
+  const r = await fetch(u, o);
+  if (!r.ok) { let d; try { d = (await r.json()).detail; } catch {} throw Error(typeof d === "string" ? d : "Something went wrong. Check the terminal for details."); }
+  return r;
+}
+const post = (u, b) => api(u, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(b)});
+function ap(M, x, y) {
+  const w = M[2][0] * x + M[2][1] * y + M[2][2];
+  return w > 1e-9 ? [(M[0][0] * x + M[0][1] * y + M[0][2]) / w, (M[1][0] * x + M[1][1] * y + M[1][2]) / w] : null;
+}
+const length = () => Math.max(contact - kick, .3);
+const tau = () => now - kick;                               // seconds since the kick
+const atKick = () => Math.abs(tau()) < .02;
+const inPlay = () => tau() > .02 && now <= contact + .02;
+
+/* ---------- where everything is at a moment ---------- */
+function where(p, s) {
+  if (s <= 0) return {x: p.x, y: p.y, on: true};
+  if (p.path && p.path.length > 1) {
+    const a = p.path;
+    if (s <= a[0][0]) return {x: a[0][1], y: a[0][2], on: a[0][0] < .3 || s > a[0][0] - .2};
+    for (let i = 1; i < a.length; i++) if (s <= a[i][0]) {
+      const k = (s - a[i - 1][0]) / (a[i][0] - a[i - 1][0]);
+      return {x: a[i - 1][1] + k * (a[i][1] - a[i - 1][1]), y: a[i - 1][2] + k * (a[i][2] - a[i - 1][2]), on: true};
+    }
+    const e = a[a.length - 1];
+    return {x: e[1], y: e[2], on: s < e[0] + .45};
+  }
+  if (!p.end) return {x: p.x, y: p.y, on: true};
+  const k = Math.min(1, s / length()), e = k * k * (3 - 2 * k); // drawn runs: ease in and out
+  return {x: p.x + e * (p.end.x - p.x), y: p.y + e * (p.end.y - p.y), on: true};
+}
+function ballAt(s) {
+  if (!ball) return null;
+  const k = Math.max(0, Math.min(1, s / length())), y0 = $("#side").value === "L" ? -34 : 34;
+  return {x: k * ball.x, y: y0 + k * (ball.y - y0), k};
+}
+function Gnow() {                                            // the camera at this moment
+  if (!fit) return null;
+  if (atKick() || !clip) return fit.G;
+  const s = tau();
+  if (!maps.length || s < 0 || s > maps[maps.length - 1].t + .1) return null;
+  let i = maps.findIndex(m => m.t >= s); if (i < 0) i = maps.length - 1;
+  if (i === 0) return maps[0].G;
+  const a = maps[i - 1], b = maps[i], k = Math.min(1, (s - a.t) / (b.t - a.t));
+  return a.G.map((r, y) => r.map((v, x) => v + k * (b.G[y][x] - v)));
+}
+
+/* ---------- the footage ---------- */
+function source() {
+  if (!clip || (atKick() && still)) return still;
+  if (playable && vEl.readyState >= 2) return vEl;
+  return shown || still;
+}
+const size = () => still ? [still.naturalWidth, still.naturalHeight] : [1280, 720];
+const scr = ([u, v]) => [(u - view.x) * view.s, (v - view.y) * view.s];
+function resetView() {
+  const [w, h] = size();
+  cv.width = 1280; cv.height = 720;
+  const s = Math.min(1280 / w, 720 / h);
+  view = {s, min: s, x: (w - 1280 / s) / 2, y: (h - 720 / s) / 2}; draw();
+}
+function clampView() {
+  const [w, h] = size(), vw = 1280 / view.s, vh = 720 / view.s;
+  view.x = vw >= w ? (w - vw) / 2 : Math.max(0, Math.min(view.x, w - vw));
+  view.y = vh >= h ? (h - vh) / 2 : Math.max(0, Math.min(view.y, h - vh));
+}
+function zoom(k, cx = 640, cy = 360) {
+  if (!still) return;
+  const u = view.x + cx / view.s, v = view.y + cy / view.s;
+  view.s = Math.min(12, Math.max(view.min, view.s * k)); view.x = u - cx / view.s; view.y = v - cy / view.s; clampView(); draw();
+}
+function dot(p, c, r, hi) {
+  g.beginPath(); g.arc(p[0], p[1], r, 0, 7); g.fillStyle = c; g.fill();
+  g.lineWidth = hi ? 4 : 2; g.strokeStyle = hi ? "#ffd23f" : "#fff"; g.stroke();
+}
+function stroke(G, pts, c, w) {
+  g.beginPath(); let pen = false;
+  for (const [x, y] of pts) { const q = ap(G, x, y); if (!q) { pen = false; continue; } const s = scr(q); pen ? g.lineTo(...s) : g.moveTo(...s); pen = true; }
+  g.strokeStyle = c; g.lineWidth = w; g.stroke();
+}
+function drawFrame() {
+  g.fillStyle = "#0f3325"; g.fillRect(0, 0, cv.width, cv.height);
+  const im = source(); if (!im) return;
+  const [w, h] = size(); g.drawImage(im, ...scr([0, 0]), w * view.s, h * view.s);
+  const G = Gnow(); 
+  if (G) for (const l of dense) stroke(G, l, "rgba(255,210,63,.8)", 1.6);
+  if (mode === "mark" && atKick()) { for (const k in clicks) dot(scr(clicks[k]), "#f26b21", 6, k === cur); return; }
+  if (!G) return;
+  const s = Math.max(0, tau());
+  if (s > 0 || mode === "run") players.forEach(p => stroke(G, trail(p, s > 0 ? s : length()), COL[p.team], 3));
+  players.forEach((p, i) => { const q = where(p, s); if (!q.on) return; const a = ap(G, q.x, q.y); if (a) dot(scr(a), COL[p.team], 7, i === sel); });
+  if (ball && s === 0 && mode === "ball") { const b = ap(G, ball.x, ball.y); if (b) dot(scr(b), "#fff", 7, true); }
+}
+function trail(p, s) {
+  if (p.path && p.path.length > 1) { const e = where(p, s); return [...p.path.filter(q => q[0] <= s).map(q => [q[1], q[2]]), [e.x, e.y]]; }
+  if (!p.end) return [];
+  const e = where(p, s); return [[p.x, p.y], [e.x, e.y]];
+}
+let dense = [];                                              // pitch lines, finely cut so perspective bends them right
+
+/* ---------- the board ---------- */
+const NS = "http://www.w3.org/2000/svg";
+const el = (n, a, kids = []) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); e.append(...kids); return e; };
+const poly = pts => pts.map(p => `${p[1].toFixed(2)},${p[0].toFixed(2)}`).join(" ");
+function drawBoard() {
+  const keep = document.activeElement?.closest?.("#bd g[tabindex]")?.dataset.id;
+  const out = [], s = Math.max(0, tau());
+  for (let i = 0; i < 6; i += 2) out.push(el("rect", {x: -34, y: i * 5.5, width: 68, height: 5.5, fill: "#fff", "fill-opacity": .045}));
+  for (const l of lines) out.push(el("polyline", {class: "ln", points: poly(l)}));
+  out.push(el("rect", {class: "ln", x: -3.66, y: -2.2, width: 7.32, height: 2.2}), el("circle", {cx: 0, cy: 11, r: .22, fill: "#e6f3ec"}));
+  if (mode === "mark") {
+    for (const k in marks) {
+      const [x, y] = marks[k], on = k === cur, set = k in clicks;
+      out.push(el("g", {tabindex: 0, role: "button", "data-id": "m:" + k, "aria-label": nm(k) + (set ? ", placed" : ""), "aria-pressed": on},
+        [el("circle", {class: "hit", cx: y, cy: x, r: 1.7}), el("circle", {class: "ring", cx: y, cy: x, r: 1.35}),
+         el("circle", {cx: y, cy: x, r: on ? 1 : .75, fill: set ? "#f26b21" : "#2c7a57", stroke: on ? "#ffd23f" : "#fff", "stroke-width": on ? .35 : .2})]));
+    }
+  } else {
+    const b = ballAt(s);
+    if (b) {
+      const y0 = $("#side").value === "L" ? -34 : 34, end = s > 0 ? b : ball;
+      out.push(el("line", {x1: y0, y1: 0, x2: end.y, y2: end.x, stroke: "#fff", "stroke-width": .22, "stroke-dasharray": ".8 .6"}));
+      if (s > 0) out.push(el("circle", {cx: b.y, cy: b.x, r: .55 + .5 * Math.sin(Math.PI * b.k), fill: "#fff", stroke: "#14251f", "stroke-width": .14}));
+      else out.push(el("path", {d: `M${ball.y - .6} ${ball.x - .6}l1.2 1.2m0 -1.2l-1.2 1.2`, stroke: "#fff", "stroke-width": .3}));
+    }
+    players.forEach(p => {
+      const t = trail(p, s > 0 ? s : length());
+      if (t.length > 1) out.push(el("polyline", {points: poly(t), fill: "none", stroke: p.team === "other" ? "#cfdad5" : COL[p.team], "stroke-width": .42, "stroke-opacity": s > 0 ? .9 : .75, "stroke-linecap": "round", "stroke-linejoin": "round"}));
+      if (s <= 0 && t.length > 1) { const e = t[t.length - 1]; out.push(el("circle", {cx: e[1], cy: e[0], r: .42, fill: p.team === "other" ? "#cfdad5" : COL[p.team]})); }
+    });
+    players.forEach((p, i) => {
+      const q = where(p, s); if (!q.on) return;
+      const kids = [el("circle", {class: "hit", cx: q.y, cy: q.x, r: 1.3}), el("circle", {class: "ring", cx: q.y, cy: q.x, r: 1.35}),
+        el("circle", {cx: q.y, cy: q.x, r: .86, fill: COL[p.team], stroke: i === sel ? "#ffd23f" : "#fff", "stroke-width": i === sel ? .36 : .2})];
+      if (p.label) { const t = el("text", {x: q.y, y: q.x + 2.2}); t.textContent = p.label; kids.push(t); }
+      out.push(el("g", {tabindex: 0, role: "button", "data-id": "p:" + i, "aria-pressed": i === sel,
+        "aria-label": `${p.label || "Player"}, ${p.team === "other" ? "keeper or ref" : "team " + p.team}. Arrow keys move.`}, kids));
+    });
+  }
+  bd.replaceChildren(...out);
+  if (keep) bd.querySelector(`[data-id="${keep}"]`)?.focus({preventScroll: true});
+}
+let queued = false;
+function draw() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; drawFrame(); drawBoard(); }); }
+
+/* ---------- editing, shared by the footage and the board ---------- */
+function ready() {
+  if (fit || !still) return true;
+  say("Place at least four markings first, so positions can be worked out.", true); return false;
+}
+function near(px, py, toPx, r) {
+  let best = -1; players.forEach((p, i) => { const a = toPx(p); if (!a) return; const d = Math.hypot(a[0] - px, a[1] - py); if (d < r) { r = d; best = i; } }); return best;
+}
+function pick(i) {
+  sel = i; const p = players[i];
+  $("#who").hidden = !p || mode === "mark" || mode === "ball";
+  $("#lab").value = p?.label || ""; $("#taker").checked = !!p?.taker; $("#rdel").hidden = !p?.end;
+  $$("[data-t]").forEach(b => b.setAttribute("aria-pressed", p?.team === b.dataset.t)); draw();
+}
+function setRun(p, q) { p.end = q; p.path = []; }
+function moveTo(p, q) { p.x = q.x; p.y = q.y; p.path = []; if (p.source === "found") p.source = "moved"; }
+function tap(q, i) {
+  if (!q) return say("That spot is not on the pitch.", true);
+  if (mode === "player") { if (i >= 0) pick(i); else { players.push({...q, team: players[sel]?.team || "A", label: "", taker: false, end: null, path: [], source: "added"}); pick(players.length - 1); } }
+  if (mode === "run") { if (i >= 0) pick(i); else if (players[sel]) { setRun(players[sel], q); pick(sel); } else say("Pick a player first, or drag from one."); }
+  if (mode === "ball") { ball = q; say("Delivery set. Press play to see it, then save."); }
+  steps(); draw();
+}
+function pull(q, i) { if (!q) return; if (sel !== i) pick(i); mode === "run" ? setRun(players[i], q) : moveTo(players[i], q); draw(); }
+
+function cpos(e) {                                           // canvas is letterboxed by object-fit
+  const r = cv.getBoundingClientRect(), k = Math.min(r.width / 1280, r.height / 720);
+  const x = (e.clientX - r.left - (r.width - 1280 * k) / 2) / k, y = (e.clientY - r.top - (r.height - 720 * k) / 2) / k;
+  return {x, y, u: view.x + x / view.s, v: view.y + y / view.s};
+}
+const toM = p => { const q = fit && ap(fit.H, p.u, p.v); return q && q[0] > -8 && q[0] < 60 && Math.abs(q[1]) < 45 ? {x: q[0], y: q[1]} : null; };
+cv.onpointerdown = e => {
+  if (!still || busy) return; stop(); if (!atKick()) return;
+  const p = cpos(e); cv.setPointerCapture(e.pointerId);
+  const i = fit && (mode === "player" || mode === "run") ? near(p.x, p.y, q => { const a = ap(fit.G, q.x, q.y); return a && scr(a); }, 14) : -1;
+  drag = {p, i, vx: view.x, vy: view.y, moved: false};
+};
+cv.onpointermove = e => {
+  if (!drag) return; const p = cpos(e);
+  if (!drag.moved && Math.hypot(p.x - drag.p.x, p.y - drag.p.y) < 5) return; drag.moved = true;
+  if (drag.i >= 0) pull(toM(p), drag.i); else { view.x = drag.vx - (p.x - drag.p.x) / view.s; view.y = drag.vy - (p.y - drag.p.y) / view.s; clampView(); draw(); }
+};
+cv.onpointercancel = () => drag = null;
+cv.onpointerup = () => {
+  if (!drag) return; const d = drag; drag = null; if (d.moved) { if (d.i >= 0) pick(d.i); return; }
+  if (mode === "mark") { clicks[cur] = [d.p.u, d.p.v]; refit(); return; }
+  if (ready()) tap(toM(d.p), d.i);
+};
+cv.addEventListener("wheel", e => { if (!still) return; e.preventDefault(); const p = cpos(e); zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15, p.x, p.y); }, {passive: false});
+
+let bdrag = null;
+const bpos = e => { const m = bd.getScreenCTM().inverse(); return {x: m.b * e.clientX + m.d * e.clientY + m.f, y: m.a * e.clientX + m.c * e.clientY + m.e}; };
+bd.onpointerdown = e => {
+  if (busy) return; stop(); const id = e.target.closest("g")?.dataset.id || "";
+  if (id.startsWith("m:")) { choose(id.slice(2)); return; }
+  if (mode === "mark") return; if (!atKick()) seek(kick);
+  bd.setPointerCapture(e.pointerId); bdrag = {p: bpos(e), i: id.startsWith("p:") ? +id.slice(2) : -1, moved: false};
+};
+bd.onpointermove = e => { if (!bdrag) return; const p = bpos(e); if (!bdrag.moved && Math.hypot(p.x - bdrag.p.x, p.y - bdrag.p.y) < .35) return; bdrag.moved = true; if (bdrag.i >= 0 && mode !== "ball") pull(p, bdrag.i); };
+bd.onpointercancel = () => bdrag = null;
+bd.onpointerup = () => { if (!bdrag) return; const d = bdrag; bdrag = null; if (d.moved) { if (d.i >= 0 && mode !== "ball") pick(d.i); return; } tap(d.p, mode === "ball" ? -1 : d.i); };
+bd.onkeydown = e => {
+  const id = e.target.closest("g")?.dataset.id || "", i = +id.slice(2);
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); id.startsWith("m:") ? choose(id.slice(2)) : id && pick(i); }
+  const k = {ArrowUp: [-.5, 0], ArrowDown: [.5, 0], ArrowLeft: [0, -.5], ArrowRight: [0, .5]}[e.key];
+  if (k && id.startsWith("p:")) { e.preventDefault(); const p = players[i], a = mode === "run" && p.end ? p.end : p; pull({x: a.x + k[0], y: a.y + k[1]}, i); }
+  if (e.key === "Delete" && id.startsWith("p:")) { pick(i); $("#pdel").click(); }
+};
+
+/* ---------- step 1: markings ---------- */
+function choose(k) { cur = k; $("#mname").textContent = nm(k); $("#mdel").hidden = !(k in clicks); draw(); }
+let fitNo = 0;
+async function refit() {
+  const n = ++fitNo, count = Object.keys(clicks).length; choose(cur); maps = [];
+  if (count < 4) { fit = null; $("#acc").textContent = `${count} of 4 placed`; steps(); draw(); return; }
+  try {
+    const r = await (await post("/api/fit", {clicks})).json(); if (n !== fitNo) return; fit = r;
+    const e = Object.entries(r.errors).sort((a, b) => b[1] - a[1]);
+    if (!e.length) { $("#acc").textContent = "Place a fifth to see how accurate it is."; say("The yellow lines should sit on the real ones."); }
+    else {
+      const md = e[e.length >> 1][1], [w, x] = e[0];
+      $("#acc").textContent = `Usually within ${md.toFixed(2)} m. Least sure: ${nm(w)}, ${x.toFixed(2)} m.`;
+      say(x > 2 ? `Check the ${nm(w)}. It disagrees with the others.` : "The yellow lines should sit on the real ones. If they do, go on to players.", x > 2);
+    }
+  } catch (x) { if (n !== fitNo) return; fit = null; $("#acc").textContent = ""; say(x.message, true); }
+  steps(); draw();
+}
+$("#mdel").onclick = () => { delete clicks[cur]; refit(); };
+
+/* ---------- steps ---------- */
+const HINT = {mark: "Choose a dot on the board, then click the same spot in the footage.", player: "Find players, then fix any mistakes.",
+  run: "Drag from a player to where they ended up.", ball: "Click where the ball was first touched."};
+function setMode(m) {
+  mode = m; stop(); if (still || players.length) seek(kick);
+  $$("[data-p]").forEach(d => d.hidden = d.dataset.p !== m); pick(sel);
+  $("#track").hidden = !clip;
+  $("#runhelp").textContent = clip ? "Track everyone from the kick to first contact, or drag from a player to where they ended up." : "Drag from each player to where they were at first contact, on either picture.";
+  if (m !== "mark" && still && !fit) ready(); else say(HINT[m]);
+  steps(); draw();
+}
+function steps() {
+  const done = {mark: !!fit, player: players.length > 0, run: players.some(p => p.end), ball: !!ball};
+  $$("#steps button").forEach(b => { b.classList.toggle("done", done[b.dataset.m]); b.dataset.m === mode ? b.setAttribute("aria-current", "step") : b.removeAttribute("aria-current"); });
+}
+$$("#steps button").forEach(b => b.onclick = () => setMode(b.dataset.m));
+
+/* ---------- time ---------- */
+let shot = null;
+function seek(t, fromPlay) {
+  const end = clip ? clip.seconds : contact; now = Math.max(0, Math.min(end, t));
+  $("#t").value = now; $("#tv").textContent = `${(clip ? now : tau()).toFixed(2)} s`;
+  if (clip && !fromPlay && !atKick()) {
+    if (playable) vEl.currentTime = Math.min(now + .5 / clip.fps, clip.seconds - .01);
+    else { clearTimeout(shot); shot = setTimeout(async () => { try { shown = await picture(`/api/video/${clip.id}/frame?t=${now}`); draw(); } catch (e) { say(e.message, true); } }, 90); }
+  }
+  draw();
+}
+vEl.onseeked = draw;
+function flags() {
+  const max = clip ? clip.seconds : contact; $("#t").max = max; $("#t").step = clip ? 1 / clip.fps : .01;
+  $("#flags").replaceChildren(...[["Kick", kick], ["First contact", contact]].filter(() => clip).map(([n, t]) => { const s = document.createElement("span"); s.textContent = n; s.style.left = `clamp(24px, ${100 * t / max}%, calc(100% - 40px))`; return s; }));
+}
+$("#t").oninput = () => { stop(); seek(+$("#t").value); };
+$("#back").onclick = () => { stop(); seek(now - 1 / clip.fps); }; $("#fwd").onclick = () => { stop(); seek(now + 1 / clip.fps); };
+let raf = 0, last = 0;
+function stop() { if (!playing) return; playing = false; cancelAnimationFrame(raf); vEl.pause(); icon(); }
+function icon() { $("#pic").setAttribute("d", playing ? "M5 4h4v12H5zM11 4h4v12h-4z" : "M6 4l10 6-10 6z"); $("#play").setAttribute("aria-label", playing ? "Pause" : "Play the replay"); }
+$("#play").onclick = async () => {
+  if (playing) return stop();
+  if (busy || (!players.length && !clip)) return say("Add some players and runs first, then play them back.", true);
+  if (mode === "mark" && players.length) setMode("run");
+  if (now < kick - .01 || now >= contact - .02) seek(kick);
+  const rate = +$("#speed").value; playing = true; icon();
+  if (clip && playable) { vEl.playbackRate = rate; vEl.currentTime = now; try { await vEl.play(); } catch { playable = false; } }
+  last = performance.now();
+  const tick = t => {
+    if (!playing) return;
+    const n = clip && playable ? vEl.currentTime : now + (t - last) / 1000 * +$("#speed").value; last = t;
+    if (n >= contact) { stop(); seek(contact); return; }
+    seek(Math.max(n, kick), true); raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+};
+$("#speed").onchange = () => vEl.playbackRate = +$("#speed").value;
+$("#setkick").onclick = async () => {
+  if (busy) return; stop(); const t = now;
+  if (contact <= t + .3) contact = Math.min(clip.seconds, t + 2);
+  try { still = await picture(`/api/video/${clip.id}/frame?t=${t}`); } catch (e) { return say(e.message, true); }
+  const had = Object.keys(clicks).length || players.length;
+  kick = t; clicks = {}; fit = null; maps = []; players = []; detected = []; ball = null; sel = -1; flags(); $("#setkick").classList.add("set"); refit(); setMode("mark");
+  say(had ? "Kick moved. The markings and players belonged to the old frame, so place them again." : "Kick set. Now match the markings on this frame.");
+};
+$("#setcon").onclick = () => {
+  if (now < kick + .3) return say("First contact should be at least 0.3 seconds after the kick.", true);
+  stop(); contact = now; flags(); $("#setcon").classList.add("set"); say(fit ? "First contact set. Go to runs and track them." : "First contact set.");
+};
+
+/* ---------- finding and tracking ---------- */
+async function work(btn, text, fn) {
+  if (busy) return; busy = true; btn.disabled = true; const was = btn.textContent; btn.textContent = "Working"; say(text);
+  try { await fn(); } catch (e) { say(e.message, true); }
+  busy = false; btn.disabled = false; btn.textContent = was; steps(); draw();
+}
+const fresh = p => ({x: p.x, y: p.y, team: p.team, label: "", taker: false, end: p.end || null, path: p.path || [], source: "found"});
+$("#find").onclick = () => ready() && still && work($("#find"), "Looking for players.", async () => {
+  const f = new FormData(); f.append("clicks", JSON.stringify(clicks));
+  if (clip) { f.append("vid", clip.id); f.append("t", kick); } else f.append("file", file);
+  const r = await (await api("/api/detect", {method: "POST", body: f})).json();
+  detected = r.players; players = r.players.map(fresh); pick(-1);
+  say(players.length ? `Found ${players.length}. Add anyone missed and check the teams, especially in the crowd.` : "Found nobody on the pitch. Check the markings, or click to add players.", !players.length);
+});
+$("#track").onclick = () => ready() && work($("#track"), "Following players from the kick to first contact.", async () => {
+  $("#bar").hidden = false; const fill = $("#bar div"); fill.style.width = "2%";
+  try {
+    const {job} = await (await post("/api/track", {vid: clip.id, clicks, kick, contact})).json(); let r;
+    do { await new Promise(s => setTimeout(s, 400)); r = await (await api("/api/job/" + job)).json(); fill.style.width = Math.max(2, 100 * r.progress) + "%"; if (r.error) throw Error(r.error); } while (!r.result);
+    const a = r.result; detected = a.players.map(({path, ...p}) => p); maps = a.maps; players = a.players.map(fresh); pick(-1); seek(kick);
+    const n = a.players.filter(p => p.partial).length;
+    say(`Followed ${players.length} players.${n ? ` ${n} were only seen for part of the time, so check them.` : ""} Press play to watch.`);
+  } finally { $("#bar").hidden = true; }
+});
+
+/* ---------- the selected player ---------- */
+$$("[data-t]").forEach(b => b.onclick = () => { if (players[sel]) { players[sel].team = b.dataset.t; pick(sel); } });
+$("#lab").oninput = () => { if (players[sel]) { players[sel].label = $("#lab").value; draw(); } };
+$("#taker").onchange = () => { if (players[sel]) players[sel].taker = $("#taker").checked; };
+$("#rdel").onclick = () => { const p = players[sel]; if (p) { p.end = null; p.path = []; pick(sel); steps(); } };
+$("#pdel").onclick = () => { if (players[sel]) { players.splice(sel, 1); pick(-1); steps(); } };
+$("#side").onchange = draw;
+
+/* ---------- loading ---------- */
+async function picture(src) { const i = new Image(); i.src = src; try { await i.decode(); } catch { throw Error("That picture could not be opened."); } return i; }
+function cover(t, x) { $("#dt").textContent = t; $("#dx").textContent = x; $("#drop").hidden = false; }
+function clear() {
+  stop(); clicks = {}; fit = null; maps = []; players = []; sel = -1; ball = null; detected = []; openId = ""; kick = 0; contact = 2; now = 0; shown = null;
+  $("#notes").value = $("#swing").value = $("#out").value = ""; $("#acc").textContent = ""; $("#fresh").hidden = true; $$(".set").forEach(b => b.classList.remove("set"));
+}
+$("#file").onchange = async e => {
+  const f = e.target.files[0]; if (!f || busy) return; clear(); file = f; clip = null; still = null; playable = false; vEl.removeAttribute("src");
+  try {
+    if (f.type.startsWith("video")) {
+      say("Loading the clip."); const d = new FormData(); d.append("file", f);
+      const c = await (await api("/api/video", {method: "POST", body: d})).json();
+      playable = await new Promise(ok => { vEl.onloadeddata = () => ok(vEl.videoWidth > 0); vEl.onerror = () => ok(false); setTimeout(() => ok(false), 8000); vEl.src = URL.createObjectURL(f); vEl.load(); });
+      clip = c; contact = Math.min(2, c.seconds); still = await picture(`/api/video/${c.id}/frame?t=0`);
+    } else still = await picture(URL.createObjectURL(f));
+    $("#drop").hidden = true; $("#clipbtns").hidden = !clip; flags(); resetView(); refit(); setMode("mark");
+    if (clip) say("Move to the moment of the kick and press \"Kick is here\". Then do the same for first contact.");
+  } catch (x) { clip = still = null; $("#drop").hidden = false; $("#clipbtns").hidden = true; say(x.message, true); draw(); }
+  e.target.value = ""; lib();
+};
+$("#zin").onclick = () => zoom(1.5); $("#zout").onclick = () => zoom(1 / 1.5); $("#zfit").onclick = () => still && resetView();
+
+/* ---------- saving ---------- */
+const corner = () => ({id: openId, team: $("#team").value.trim(), side: $("#side").value, attacking: $("#att").value, seconds: length(), players, delivery: ball,
+  swing: $("#swing").value, outcome: $("#out").value, notes: $("#notes").value, match: file ? file.name : "", detected});
+$("#save").onclick = () => work($("#save"), "Saving.", async () => {
+  const c = await (await post("/api/corners", corner())).json(); openId = c.id; $("#fresh").hidden = false; await lib(); say("Saved. Load the next corner when you are ready.");
+});
+function blank() { clear(); clip = still = file = null; cover("Load a corner", "Pick a frame where the penalty box lines are clear. Everything stays on the machine running this app."); $("#clipbtns").hidden = true; flags(); refit(); setMode("mark"); lib(); }
+$("#fresh").onclick = () => { blank(); say("Load the next corner."); };
+function open(c) {
+  if (busy) return; clear(); clip = still = file = null; players = c.players.map(p => ({...p, path: p.path || []})); ball = c.delivery; detected = c.detected || []; openId = c.id; contact = c.seconds || 2;
+  $("#team").value = c.team || ""; $("#side").value = c.side; $("#att").value = c.attacking; $("#swing").value = c.swing; $("#out").value = c.outcome; $("#notes").value = c.notes;
+  $("#fresh").hidden = false; cover("Playing on the board only", "Clips aren't saved with a corner. Load a new one here."); $("#clipbtns").hidden = true; flags(); refit(); setMode("run"); say("Opened on the board. Press play to watch it back."); lib(); rep();
+}
+async function lib() {
+  const rows = await (await api("/api/corners")).json();
+  $("#teams").replaceChildren(...[...new Set(rows.map(r => r.team).filter(Boolean))].map(t => Object.assign(document.createElement("option"), {value: t})));
+  $("#lib").replaceChildren(...rows.map(c => {
+    const li = document.createElement("li"), a = document.createElement("button"), d = document.createElement("button");
+    a.className = "open"; a.textContent = `${c.team || "No team"}, from the ${c.side === "L" ? "left" : "right"}${c.outcome ? ", " + c.outcome : ""}`; if (c.id === openId) a.setAttribute("aria-current", "true"); a.onclick = () => open(c);
+    d.className = "del"; d.textContent = "Delete"; d.setAttribute("aria-label", "Delete " + a.textContent);
+    d.onclick = async () => { if (d.textContent === "Delete") { d.textContent = "Sure?"; setTimeout(() => d.textContent = "Delete", 3000); return; } try { await api("/api/corners/" + c.id, {method: "DELETE"}); if (c.id === openId) openId = ""; lib(); } catch (e) { say(e.message, true); } };
+    li.append(a, d); return li;
+  }));
+  if (!rows.length) { const li = document.createElement("li"); li.textContent = "Nothing saved yet. Save a few corners from one team to see their patterns."; $("#lib").append(li); }
+}
+function rep() { $("#rep").href = "/report?" + new URLSearchParams({team: $("#team").value.trim(), note: $("#sug").value}); }
+$("#team").oninput = $("#sug").oninput = rep;
+
+(async () => {
+  const m = await (await api("/api/marks")).json(); marks = m.marks; lines = m.lines;
+  dense = lines.map(l => l.flatMap((a, i) => { const b = l[i + 1]; if (!b) return [a]; const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]))); return Array.from({length: n}, (_, k) => [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]); }));
+  flags(); refit(); setMode("mark"); say("Load a screenshot of a corner, or a clip of a few seconds, to begin."); await lib();
+})().catch(e => say(e.message, true));

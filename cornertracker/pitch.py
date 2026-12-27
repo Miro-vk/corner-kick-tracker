@@ -52,6 +52,16 @@ class PitchMap:
         """Metres (n, 2) to pixels. Points behind the camera come back as NaN."""
         return _apply(self.G, xy)
 
+    def spread(self, px, sigma=3.0) -> np.ndarray:
+        """How a pixel error of `sigma` spreads on the grass, as (n, 2, 2) covariances.
+
+        From a low camera, one pixel up or down is worth far more metres than
+        one pixel left or right. The tracker needs to know that.
+        """
+        px = np.asarray(px, float).reshape(-1, 2)
+        J = np.stack([(self.to_pitch(px + d) - self.to_pitch(px - d)) / 2 for d in ([1, 0], [0, 1])], -1)
+        return J @ J.transpose(0, 2, 1) * sigma**2
+
     def moved(self, A: np.ndarray) -> "PitchMap":
         """The map after the camera moves, where A takes old pixels to new ones."""
         ref = _apply(A, [self.ref_px])[0]
