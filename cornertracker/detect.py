@@ -72,7 +72,7 @@ class Detector:
         self.grid = np.vstack(g)
         self.stride = np.concatenate([np.full(len(a), s) for a, s in zip(g, (8, 16, 32))])[:, None]
 
-    def _run(self, img: np.ndarray, min_score: float):
+    def _raw(self, img: np.ndarray):
         h, w = img.shape[:2]
         r = SIZE / max(h, w)
         pad = np.full((SIZE, SIZE, 3), 114, np.uint8)
@@ -80,12 +80,23 @@ class Detector:
                            interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_LINEAR)
         pad[: small.shape[0], : small.shape[1]] = small
         blob = pad.transpose(2, 0, 1)[None].astype(np.float32)
-        out = self.net(blob)[0]
+        return self.net(blob)[0], r
+
+    def _run(self, img: np.ndarray, min_score: float):
+        out, r = self._raw(img)
         score = out[:, 4] * out[:, 5]  # objectness x "person"
         keep = score > min_score
         c = (out[keep, :2] + self.grid[keep]) * self.stride[keep] / r
         s = np.exp(out[keep, 2:4]) * self.stride[keep] / r
         return np.c_[c - s / 2, c + s / 2], score[keep]
+
+    def ball(self, img: np.ndarray):
+        """The likeliest ball in a small crop, as (u, v, score)."""
+        out, r = self._raw(img)
+        score = out[:, 4] * out[:, 5 + 32]  # objectness x "sports ball"
+        i = int(score.argmax())
+        u, v = (out[i, :2] + self.grid[i]) * self.stride[i, 0] / r
+        return float(u), float(v), float(score[i])
 
     def __call__(self, frame, pitch: PitchMap | None = None, min_score=0.25, iou=0.55, near=None):
         """Search the penalty area, or with `near`, only around those boxes (much faster)."""

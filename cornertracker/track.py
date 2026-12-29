@@ -206,6 +206,7 @@ def follow(frames, pitch, detector, full_every=6, progress=None):
         maps.append((t, pitch))
         if progress:
             progress(t)
+    tr.teams = model
     return tr, maps
 
 

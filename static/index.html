@@ -14,14 +14,15 @@
   <input type="file" id="file" accept="image/*,video/*" class="sr">
 </header>
 
-<nav aria-label="Steps">
+<nav aria-label="Result and corrections">
   <ol id="steps">
+    <li><button data-m="free">Result</button></li>
     <li><button data-m="mark">Markings</button></li>
     <li><button data-m="player">Players</button></li>
     <li><button data-m="run">Runs</button></li>
     <li><button data-m="ball">Delivery</button></li>
   </ol>
-  <p id="msg" role="status">Load a screenshot of a corner, or a clip of a few seconds, to begin.</p>
+  <p id="msg" role="status">Load a clip of a corner to begin.</p>
 </nav>
 
 <main>
@@ -29,7 +30,8 @@
     <section class="view" aria-label="Footage">
       <canvas id="cv" width="1280" height="720" tabindex="0" aria-label="Footage. Use the pitch board to edit with the keyboard."></canvas>
       <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit">Fit</button></div>
-      <label class="drop" id="drop" for="file"><b id="dt">Load a corner</b><span id="dx">Pick a frame where the penalty box lines are clear. Everything stays on the machine running this app.</span></label>
+      <label class="drop" id="drop" for="file"><b id="dt">Load a clip of a corner</b><span id="dx">One continuous shot from the main camera, starting a second or two before the kick. A screen recording is fine. Everything stays on the machine running this app.</span></label>
+      <div class="wait" id="wait" hidden><b id="wt">Loading the clip</b><div id="bar"><div></div></div><span>This takes about a minute.</span></div>
     </section>
     <section class="view board" aria-label="Pitch board">
       <svg id="bd" viewBox="-31 -4.6 62 34.9" role="group" aria-label="Pitch from above"></svg>
@@ -51,11 +53,18 @@
 
   <div class="under">
     <section id="tool" aria-label="Tools for this step">
-      <div data-p="mark">
+      <div data-p="free">
+        <h2>Who got free</h2>
+        <p id="sum">Load a clip and the kick, the first touch, both teams and every run are worked out for you.</p>
+        <div id="ask" hidden><h3>Please check</h3><ul id="asks"></ul></div>
+        <ul id="gaps"></ul>
+      </div>
+      <div data-p="mark" hidden>
         <h2>Match the pitch to the picture</h2>
-        <p>Choose a dot on the board, then click the same spot in the footage. Use five or more, spread out. Left and right are as you face the goal.</p>
+        <p>Only needed if the yellow lines are off. Choose a dot on the board, then click the same spot in the footage. Use five or more, spread out. Left and right are as you face the goal.</p>
         <p class="now">Now placing <b id="mname"></b> <button id="mdel">Remove it</button></p>
         <p id="acc"></p>
+        <p class="row"><button id="redo" class="strong" hidden>Work out the rest</button></p>
       </div>
       <div data-p="player" hidden>
         <h2>Who is where</h2>
@@ -65,13 +74,12 @@
       <div data-p="run" hidden>
         <h2>Where they ran</h2>
         <p id="runhelp"></p>
-        <p class="row"><button id="track" class="strong" hidden>Track runs</button></p>
+        <p class="row"><button id="track" hidden>Follow the players again</button></p>
       </div>
       <div data-p="ball" hidden>
         <h2>Where the ball went</h2>
         <p>Click the grass under the ball when it was first touched. A ball in the air can't be placed from one camera.</p>
       </div>
-      <div id="bar" hidden><div></div></div>
       <div id="who" hidden>
         <div class="seg" role="group" aria-label="Team"><button data-t="A"><i class="a"></i>Team A</button><button data-t="B"><i class="b"></i>Team B</button><button data-t="other"><i></i>Keeper or ref</button></div>
         <input id="lab" type="text" maxlength="12" placeholder="Name or number" aria-label="Name or number">

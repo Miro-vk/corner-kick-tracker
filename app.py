@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from cornertracker import diagram, pitch, routines
+from cornertracker import auto, autopitch, clip, diagram, pitch, routines
 from cornertracker.camera import CameraLost
 from cornertracker.detect import Detector
 from cornertracker.teams import TeamModel, shirt_colour
@@ -24,7 +24,7 @@ from cornertracker.track import follow
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
 STORE = DATA / "corners.json"
-FPS = 6  # frames per second used for tracking
+FPS = 6  # frames per second used for tracking, more when the ball is touched early
 app = FastAPI(title="Corner kick tracker")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 _lock = threading.Lock()
@@ -90,19 +90,14 @@ def save(rows):
     tmp.replace(STORE)
 
 
-def video(vid: str) -> cv2.VideoCapture:
-    path = DATA / f"{vid}.video"
-    if not re.fullmatch(r"[0-9a-f]{32}", vid) or not path.exists():
+_auto: dict[str, dict] = {}   # what was worked out for the clip in use
+
+
+def video(vid: str) -> clip.Clip:
+    path = DATA / vid
+    if not re.fullmatch(r"[0-9a-f]{32}", vid) or not path.with_suffix(".json").exists():
         raise HTTPException(404, "That video is no longer here. Load it again.")
-    return cv2.VideoCapture(str(path))
-
-
-def grab(cap, t):
-    cap.set(cv2.CAP_PROP_POS_MSEC, max(t, 0) * 1000)
-    ok, img = cap.read()
-    if not ok:
-        raise HTTPException(400, "Could not read that moment of the video.")
-    return img
+    return clip.Clip(path)
 
 
 @app.get("/")
@@ -113,6 +108,10 @@ def home():
 @app.get("/api/marks")
 def marks():
     return {"marks": pitch.MARKS, "lines": [l.tolist() for l in pitch.LINES]}
+
+
+def fitted(m) -> dict:
+    return {"H": m.H.tolist(), "G": (m.G / m.G[2, 2]).tolist(), "errors": {}}
 
 
 class FitIn(BaseModel):
@@ -137,79 +136,166 @@ def add_video(file: UploadFile = File(...)):
     with path.open("wb") as f:
         while chunk := file.file.read(1 << 20):
             f.write(chunk)
-    cap = cv2.VideoCapture(str(path))
-    fps, n = cap.get(cv2.CAP_PROP_FPS), cap.get(cv2.CAP_PROP_FRAME_COUNT)
-    if not cap.isOpened() or fps <= 0 or n <= 0:
-        path.unlink()
-        raise HTTPException(400, "That file could not be read as a video.")
-    return {"id": vid, "fps": fps, "seconds": n / fps}
+    try:
+        info = clip.prepare(path, DATA / vid)
+    except ValueError as e:
+        for p in DATA.glob(vid + ".*"):
+            p.unlink()
+        raise bad(e)
+    path.unlink(missing_ok=True)
+    return {"id": vid, **{k: info[k] for k in ("fps", "seconds", "cut", "width", "height")}}
+
+
+@app.get("/api/video/{vid}/play")
+def play(vid: str):
+    video(vid)
+    return FileResponse(DATA / f"{vid}.webm", media_type="video/webm")
 
 
 @app.get("/api/video/{vid}/frame")
 def frame(vid: str, t: float = 0):
-    ok, buf = cv2.imencode(".jpg", grab(video(vid), t), [cv2.IMWRITE_JPEG_QUALITY, 92])
-    return Response(buf.tobytes(), media_type="image/jpeg")
+    c = video(vid)
+    return Response(c.jpeg(c.at(t)), media_type="image/jpeg")
 
 
 @app.post("/api/detect")
-def detect(clicks: str = Form(...), file: UploadFile | None = File(None),
+def detect(clicks: str = Form(""), file: UploadFile | None = File(None),
            vid: str = Form(""), t: float = Form(0)):
     if file is not None:
         img = cv2.imdecode(np.frombuffer(file.file.read(), np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             raise HTTPException(400, "That file could not be read as an image.")
     else:
-        img = grab(video(vid), t)
-    try:
-        m = pitch.fit(json.loads(clicks))
-    except ValueError as e:
-        raise bad(e)
+        c = video(vid)
+        img = c[c.at(t)]
+    sure = True
+    if clicks:
+        try:
+            m = pitch.fit(json.loads(clicks))
+        except ValueError as e:
+            raise bad(e)
+    else:
+        hit = autopitch.find(img, [d.box for d in detector()(img)])
+        if hit is None:
+            raise HTTPException(422, "The pitch lines were not clear enough to read. Place the markings by hand.")
+        m, sure = hit.pitch, hit.sure and hit.score > auto.SURE
     dets = detector()(img, m)
     cols = [shirt_colour(img, d.box) for d in dets]
     model = TeamModel.fit(cols)
     xy = m.to_pitch([d.foot for d in dets]) if dets else []
-    return {"players": [
+    return {"fit": fitted(m), "sure": sure, "players": [
         {"x": float(p[0]), "y": float(p[1]), "score": round(d.score, 3),
          "team": model.assign(c) if model else "other"}
         for d, c, p in zip(dets, cols, xy)]}
 
 
-class TrackIn(BaseModel):
-    vid: str
-    clicks: Clicks
-    kick: float
-    contact: float
-
-
-@app.post("/api/track")
-def track(body: TrackIn):
-    """Start following everyone from the kick to first contact. Poll /api/job."""
-    if not 0.3 <= body.contact - body.kick <= 8:
-        raise HTTPException(400, "First contact should be 0.3 to 8 seconds after the kick.")
-    try:
-        m = pitch.fit(body.clicks)
-    except ValueError as e:
-        raise bad(e)
-    cap, net = video(body.vid), detector()
+def start(fn) -> dict:
+    """Run fn(job) in the background, one clip at a time."""
     if not _busy.acquire(blocking=False):
-        raise HTTPException(409, "Another clip is still being tracked. Try again when it finishes.")
+        raise HTTPException(409, "Another clip is still being worked on. Try again when it finishes.")
     jid = uuid.uuid4().hex
     _jobs.clear()
-    job = _jobs[jid] = {"progress": 0.0, "result": None, "error": None}
+    job = _jobs[jid] = {"progress": 0.0, "doing": "", "result": None, "error": None}
 
     def work():
         try:
-            job["result"] = run_track(cap, net, m, body.kick, body.contact, job)
-        except (CameraLost, HTTPException) as e:
+            job["result"] = fn(job)
+        except (CameraLost, HTTPException, auto.NoPitch) as e:
             job["error"] = getattr(e, "detail", None) or str(e)
         except Exception as e:  # the page must hear about it, or it waits forever
-            job["error"] = f"Tracking stopped: {e}"
+            job["error"] = f"This stopped unexpectedly: {e}"
             raise
         finally:
-            cap.release()
             _busy.release()
     threading.Thread(target=work, daemon=True).start()
     return {"job": jid}
+
+
+class AutoIn(BaseModel):
+    vid: str
+    kick: float | None = None      # set these to overrule what was found
+    contact: float | None = None
+    clicks: Clicks = Field(default_factory=dict)   # markings placed by hand
+    at: float = 0                                  # and the moment they were placed on
+
+
+@app.post("/api/auto")
+def automatic(body: AutoIn):
+    """Work out everything from the clip alone. Poll /api/job."""
+    if body.kick is not None and body.contact is not None and not .3 <= body.contact - body.kick <= 8:
+        raise HTTPException(400, "First contact should be 0.3 to 8 seconds after the kick.")
+    hand = None
+    if body.clicks:
+        try:
+            hand = pitch.fit(body.clicks)
+        except ValueError as e:
+            raise bad(e)
+    c, net = video(body.vid), detector()
+    return start(lambda job: run_auto(c, net, body, hand, job))
+
+
+def run_auto(c, net, body, hand, job) -> dict:
+    kick, contact = body.kick, body.contact
+    known = _auto.get(body.vid)
+    if known is None:
+        job["doing"] = "Following the camera"
+        known = {"parts": auto.shots(c, lambda f: job.update(progress=.15 * f))}
+        _auto.clear()
+        _auto[body.vid] = known
+    marks = (tuple(sorted(body.clicks.items())), body.at) if hand else None
+    if "shot" not in known or (marks and marks != known["marks"]):
+        job.update(doing="Reading the pitch lines", progress=.15)
+        if hand:
+            shot = auto.map_by_hand(c, known["parts"], hand, body.at)
+        else:
+            shot = auto.map_shot(c, *auto.longest(known["parts"]), net, lambda f: job.update(progress=.15 + .4 * f))
+        job.update(doing="Looking for the ball", progress=.55)
+        found = auto.find_ball(c, shot, net) if shot.sure else auto.ball.Flight()
+        known.update(shot=shot, ball=found, marks=marks)
+    shot, b = known["shot"], known["ball"]
+    a, z = c.times[shot.first], c.times[shot.first + len(shot.maps) - 1]
+    unsure = [] if shot.sure else ["markings"]
+    if kick is not None:
+        found = b.kick is not None and abs(kick - b.kick) < .35
+    else:
+        found, kick = b.kick is not None, b.kick
+        if not found or not b.kick_sure:
+            unsure.append("kick")
+        kick = a if kick is None else kick
+    kick = float(np.clip(kick, a, max(a, z - .5)))
+    if contact is None:
+        contact = b.contact if found else None
+        if contact is None or not b.contact_sure:
+            unsure.append("contact")
+        contact = kick + 1.4 if contact is None else contact
+    contact = float(np.clip(contact, kick + .3, max(z, kick + .3)))
+    job.update(doing="Following the players", progress=.7)
+    at = lambda t: shot.maps[int(np.clip(c.at(t) - shot.first, 0, len(shot.maps) - 1))]
+    part = {"update": lambda progress: job.update(progress=.7 + .3 * progress)}
+    out = run_track(c, net, at(kick), kick, contact, type("J", (), part)) if shot.sure else {"players": [], "teams": None}
+    side, drop = b.side, None
+    who = auto.taker(out["players"], b.spot) if b.spot and found else None
+    attacking, certain = auto.attacking(c, shot, b.spot if found else None, kick, net, out.pop("teams"), out["players"])
+    if who is not None:
+        out["players"][who]["taker"] = True
+        if certain:
+            out["players"][who]["team"] = attacking
+    if side is None:
+        unsure.append("side")
+    if not certain:
+        unsure.append("attacking")
+    if b.end and found and abs(contact - b.contact) < .15:
+        i = auto.touched(out["players"], at(contact), b.end)
+        if i is not None:
+            drop = out["players"][i]["end"]
+    if drop is None:
+        unsure.append("delivery")
+    every = max(1, round(len(shot.maps) / 150))
+    maps = [{"t": c.times[shot.first + i] - kick, "G": (m.G / m.G[2, 2]).tolist()}
+            for i, m in enumerate(shot.maps) if i % every == 0 or i == len(shot.maps) - 1]
+    return {**out, "maps": maps if shot.sure else [], "fit": fitted(at(kick)) if shot.sure else None, "kick": kick, "contact": contact, "side": side,
+            "attacking": attacking, "delivery": drop, "unsure": unsure,
+            "ball": [[t - kick, u, v] for t, u, v in b.seen] if b.seen and found else []}
 
 
 @app.get("/api/job/{jid}")
@@ -219,27 +305,13 @@ def job(jid: str):
     return _jobs[jid]
 
 
-def run_track(cap, net, m, kick, contact, job) -> dict:
+def run_track(c, net, m, kick, contact, job) -> dict:
     length = contact - kick
-
-    def frames():
-        # Read forward instead of seeking: seeking is slow and can be off by frames.
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        img, i, due = grab(cap, kick), 0, 0.0
-        while i / fps <= length + 1e-6:
-            last = i / fps + 1 / fps > length  # always include first contact
-            if i / fps >= due - 1e-6 or last:
-                yield i / fps, img
-                due += 1 / FPS
-            if not cap.grab():
-                return
-            i += 1
-            if i / fps >= due - 1e-6 or i / fps + 1 / fps > length:
-                ok, img = cap.retrieve()
-                if not ok:
-                    return
-
-    tr, maps = follow(frames(), m, net, progress=lambda t: job.update(progress=min(t / length, 1)))
+    first, last = c.at(kick), c.at(contact)
+    want = np.arange(0, length, 1 / max(FPS, min(12, 12 / length)))
+    use = sorted({c.at(kick + t) for t in want} | {first, last})
+    frames = ((c.times[i] - c.times[first], c[i]) for i in use)
+    tr, maps = follow(frames, m, net, progress=lambda t: job.update(progress=min(t / length, 1)))
     out = []
     for k in tr.runs(min_seconds=min(.6, length * .5)):
         p = k.path()
@@ -248,7 +320,7 @@ def run_track(cap, net, m, kick, contact, job) -> dict:
         out.append({"x": p[0, 1], "y": p[0, 2], "team": k.team,
                     "end": {"x": p[-1, 1], "y": p[-1, 2]}, "path": p.round(2).tolist(),
                     "partial": bool(p[0, 0] > .3 or p[-1, 0] < length - .4)})
-    return {"players": out, "maps": [{"t": t, "G": (q.G / q.G[2, 2]).tolist()} for t, q in maps]}
+    return {"players": out, "teams": tr.teams, "maps": [{"t": t, "G": (q.G / q.G[2, 2]).tolist()} for t, q in maps]}
 
 
 @app.post("/api/diagram")

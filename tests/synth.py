@@ -86,6 +86,9 @@ class FakeDetector:
         self.miss, self.jitter = miss, jitter
         self.rng = np.random.default_rng(seed)
 
+    def ball(self, img):
+        return 0.0, 0.0, 0.0
+
     def __call__(self, frame, pitch=None, min_score=.25, near=None):
         boxes, r = self.scenes[self.i], self.rng
         first = self.i == 0

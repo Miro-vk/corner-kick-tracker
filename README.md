@@ -1,8 +1,8 @@
 # Corner kick tracker
 
-Turns footage of a corner kick into a top-down diagram of who ran where, then groups a team's corners into routines and prints a one-page report.
+Drop in a clip of a corner kick. About a minute later you get a top-down replay of every run, the moment of the kick and the first touch, which team was attacking, and which attackers were in space when the ball arrived. Save a few corners from one team and it groups them into routines and prints a one-page report.
 
-It needs no sensors or GPS, only a screenshot or a short clip where the penalty box lines are visible. You stay in control: the software suggests, and you correct.
+There is nothing to click unless it is unsure of something, and then it says what. It needs no sensors or GPS.
 
 ## Run it
 
@@ -13,21 +13,29 @@ python -m cornertracker.detect    # downloads the detection model once, 36 MB
 python app.py                     # then open http://127.0.0.1:8000
 ```
 
-Try it first with `samples/university-attack.mp4`, a short piece of real match footage.
+**Load a clip** and wait. Then press play to watch the footage and the board together. The *Result* tab lists the attackers with 2.5 m or more to the nearest defender at the first touch.
 
-1. **Load** a clip or screenshot. For a clip, move to the kick and press *Kick is here*, then do the same for first contact.
-2. **Markings.** Choose a dot on the board, then click the same spot in the footage. Use five or more, spread out. The page shows how accurate the fit is.
-3. **Players.** For a screenshot, press *Find players* and fix mistakes. Expect to add a few in a crowded six-yard box.
-4. **Runs.** For a clip, press *Track runs*. For a screenshot, drag from each player to where they ended up.
-5. **Delivery.** Click where the ball was first touched.
+Clips work best when they are one continuous shot from the main camera, start a second or two before the kick, and show the penalty box lines. Phone screen recordings are fine: black bars, title cards, cuts and other footage around the corner are dealt with. Only the first 20 seconds are used.
 
-Press play to watch the footage and the board together. Save a few corners from one team and open the report to see their patterns, then print it to PDF from the browser.
+If something is wrong, the other tabs are for fixing it:
+
+- **Markings.** If the pitch lines could not be read, place five or more by hand and press *Work out the rest*.
+- **Players.** Change a team, add or remove someone, name them.
+- **Runs.** Drag from a player to where they ended up.
+- **Delivery.** Click where the ball was first touched.
+- **Kick is here / First contact is here** under the footage move those moments and follow the players again.
+
+A screenshot works too, but gives positions and no runs.
 
 ## How it works
 
 | Step | File | Method |
 |---|---|---|
-| Pixels to metres | `pitch.py` | Homography from clicked markings, checked by leaving each one out |
+| Any upload to clean frames | `clip.py` | Crops black bars, keeps every frame's true time, writes a small copy the browser can play |
+| Finding the pitch | `autopitch.py` | Neighbouring frames are laid over each other so players fade and faint lines stand out. White lines are matched to the real markings in every way that fits, and impossible cameras are thrown out. Several frames must agree |
+| Finding the ball | `ball.py` | Learns how the ball looks on its spot, then looks for one small speck moving fast along a smooth curve that starts there |
+| Putting it together | `auto.py` | Splits the clip into shots, picks the attacking team from the taker's shirt, and records what it is unsure of |
+| Pixels to metres | `pitch.py` | Homography from the markings. Hand-placed ones are checked by leaving each one out |
 | Diagram and report | `diagram.py` | SVG and printable HTML |
 | Players | `detect.py` | YOLOX on the full frame plus zoomed tiles, merged with NMS. In clips, most frames only search around known players. Anyone whose feet are off the pitch is dropped |
 | Teams | `teams.py` | K-means on grass-masked shirt colour, learned from the first four frames and then locked |
@@ -37,30 +45,34 @@ Press play to watch the footage and the board together. Save a few corners from 
 
 ## Tested so far
 
-`python -m pytest -s` runs everything.
+**Five real corners, with no input at all.** Four Premier League broadcast clips and one non-league stream, from both sides, near and far flags, day and night. They are not in this repo. Kick times were checked by eye on frames, about 0.05 s apart.
 
-**Real footage.** The sample clip has real players, a tackle and a panning, zooming camera. Seven players' positions were marked by eye at three moments, and a run counts as right if it stays within 1.5 m at all three.
+| Clip | Pitch lines | Side | Attacking team | Kick, found (by eye) | First touch |
+|---|---|---|---|---|---|
+| Man Utd v Leicester | right | right | right | 1.69 s (1.70) | right |
+| Newcastle v Arsenal | right | right | right | 2.71 s (2.72) | right |
+| Hull v Liverpool, night | right | right | right | 1.53 s (1.63) | about 0.1 s early |
+| Burnley v Arsenal | right | right | right | 0.79 s (0.80) | right |
+| Southport v Merthyr, night | **not found, asks for help** | asks | asks | asks | asks |
 
-| | First version | Now |
-|---|---|---|
-| Runs right | 4 of 7 | 6 of 7 |
-| Work per second of video, two CPU cores | 25.8 s | about 1.5 s with OpenVINO, 6 s without |
+The method was tuned on these same clips, so expect it to do worse on new ones. Low cameras, worn lines and lens bend are the known weak spot, which is most non-league footage. With five markings placed by hand it followed 14 to 18 players on the Southport clip, but still not the ball.
 
-Across three camera moves and three frame rates it got 5 or 6 of 7 right each time. The usual miss is a defender running in front of a team-mate who is sitting on the grass after a tackle.
+The runs in those clips have **not** been checked against true positions, only by watching them back. Expect swaps and missing players in a crowded six-yard box.
 
-This is one 3.8 second passage of open play, filmed by a virtual camera inside a panorama. **It has not been tested on a real corner clip**, where the box is more crowded, so expect to correct more.
+**One clip with known positions.** `samples/university-attack.mp4` is 3.8 seconds of open play with seven players marked by eye at three moments. Usually 5 or 6 of the 7 runs stay within 1.5 m, and it ranges from 4 to 7 depending on which frames are sampled. It is not a corner, so the automatic steps do not apply to it.
 
-**One broadcast screenshot of a corner.** Median leave-one-out error 0.39 m, worst 1.01 m. It found 13 people on the pitch, all sorted correctly, and missed several hidden in the six-yard box.
+**Simulated corners.** `python -m pytest -s` runs 20 trials with 12% missed detections, plus tests of each step. The simulation is kinder than real football.
 
-**Simulated corners.** 12 of 12 runs right in each of 20 trials with 12% missed detections, and three invented routines grouped correctly in 10 of 10 trials. The simulation is kinder than real football.
+A clip takes 40 to 60 seconds after loading on two CPU cores with OpenVINO, and loading takes another 10 to 30.
 
 ## Limits
 
-- A ball in the air cannot be placed with a ground homography, so you mark where it was first touched.
-- The camera must stay in one place and may only turn and zoom. A cut to another shot stops tracking.
+- A ball in the air cannot be placed on the ground from one camera, so the delivery is put at the feet of whoever it reached.
+- Positions can be half a metre out or more, so a gap of less than 2.5 m is not called free.
+- If the taker or the ball is out of the picture, it asks for the side and the kick.
+- The camera must stay in one place and may only turn and zoom. Only the longest shot in a clip is used.
 - A player's position is taken from the bottom of their box, so hidden feet cause errors.
 - Lens distortion is not corrected.
-- Clips can be up to 8 seconds from kick to first contact.
 - Players more than about 32 m from goal are left out of the board.
 
 ## Footage

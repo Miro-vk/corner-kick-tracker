@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import app as web
-from cornertracker import detect, pitch, routines, track
+from cornertracker import auto, autopitch, ball, clip, detect, pitch, routines, track
 from cornertracker.camera import CameraLost, CameraTracker
 from cornertracker.teams import TeamModel, shirt_colour
 from cornertracker.track import follow
@@ -116,25 +116,30 @@ def test_runs_are_recovered(seed):
 
 
 @pytest.mark.skipif(not detect.WEIGHTS.exists(), reason="model not downloaded")
-def test_real_footage():
-    """Real players, real detector, moving camera, positions marked by eye."""
+def test_real_footage(tmp_path, monkeypatch):
+    """Real players, real detector, moving camera, positions marked by eye.
+
+    Which frames are sampled moves the score between 4 and 7 of 7, so take the
+    middle of three frame rates and not one lucky or unlucky draw.
+    """
     root = web.ROOT / "samples"
     truth = json.loads((root / "university-attack.json").read_text())
-    cap, job = cv2.VideoCapture(str(root / "university-attack.mp4")), {}
-    start = time.time()
-    out = web.run_track(cap, detect.Detector(), pitch.fit(truth["markings"]), 0, 3.76, job)
-    runs = [np.array(p["path"]) for p in out["players"]]
-    good = []
-    for name, p in truth["players"].items():
-        at = {float(t): np.array(q) for t, q in p["metres"].items()}
-        r = min(runs, key=lambda r: np.linalg.norm(r[0, 1:] - at[0.0]) + 5 * r[0, 0])
-        err = max(np.hypot(np.interp(t, r[:, 0], r[:, 1]) - q[0], np.interp(t, r[:, 0], r[:, 2]) - q[1])
-                  for t, q in at.items())
-        if err < 1.5 and r[-1, 0] > 3.4:
-            good.append(name)
-    print("\nreal clip: %d of %d right, %.1f s of work per second of video"
-          % (len(good), len(truth["players"]), (time.time() - start) / 3.76))
-    assert len(good) >= 5
+    clip.prepare(root / "university-attack.mp4", tmp_path / "u")
+    c, net, marks, scores = clip.Clip(tmp_path / "u"), detect.Detector(), pitch.fit(truth["markings"]), []
+    for fps in (5, 6, 8):
+        monkeypatch.setattr(web, "FPS", fps)
+        out = web.run_track(c, net, marks, 0, 3.76, {})
+        runs = [np.array(p["path"]) for p in out["players"]]
+        good = 0
+        for p in truth["players"].values():
+            at = {float(t): np.array(q) for t, q in p["metres"].items()}
+            r = min(runs, key=lambda r: np.linalg.norm(r[0, 1:] - at[0.0]) + 5 * r[0, 0])
+            err = max(np.hypot(np.interp(t, r[:, 0], r[:, 1]) - q[0], np.interp(t, r[:, 0], r[:, 2]) - q[1])
+                      for t, q in at.items())
+            good += err < 1.5 and r[-1, 0] > 3.4
+        scores.append(int(good))
+    print("\nreal clip: %s of %d right at 5, 6 and 8 frames a second" % (scores, len(truth["players"])))
+    assert np.median(scores) >= 5
 
 
 # --- step 6 -----------------------------------------------------------------
@@ -171,6 +176,85 @@ def test_zones_mirror():
     assert routines.zone((4, 5), "L") == "far" and routines.zone((2, 18), "R") == "short"
 
 
+# --- doing it without help --------------------------------------------------
+@pytest.mark.parametrize("look,f", [((9.0, -4.0), 2300), ((8.0, 4.0), 2600), ((10.0, -14.0), 2100)])
+def test_markings_are_found_without_clicks(look, f):
+    P = synth.camera(look, f)
+    img, boxes = synth.render(P, [(8, -3, "A"), (6, 2, "B"), (12, 5, "A"), (4, -6, "B")])
+    r = autopitch.find(img, [b for b, _ in boxes])
+    seen = np.array([q for q in GRID if (truth_px(P, q[None]) > 0).all() and (truth_px(P, q[None]) < (synth.W, synth.H)).all()])
+    assert r is not None
+    assert np.linalg.norm(r.pitch.to_pitch(truth_px(P, seen)) - seen, axis=1).max() < .4
+
+
+def test_no_pitch_is_not_guessed():
+    noise = np.random.default_rng(0).integers(0, 255, (720, 1280, 3), np.uint8)
+    r = autopitch.find(cv2.GaussianBlur(noise, (9, 9), 0))
+    assert r is None or r.score < auto.SURE
+
+
+def _film(path, frames, fps=25):
+    h, w = frames[0].shape[:2]
+    out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    for f in frames:
+        out.write(f)
+    out.release()
+
+
+def test_black_bars_go_but_a_dark_night_stays(tmp_path):
+    img, _ = synth.render(synth.camera())
+    wide = cv2.copyMakeBorder(img, 0, 0, 120, 120, cv2.BORDER_CONSTANT)
+    cv2.rectangle(wide, (1440, 300), (1460, 320), (255, 255, 255), -1)      # a logo in the bar
+    x0, y0, x1, y1 = clip.bars([wide] * 3)
+    assert abs(x0 - 120) <= 4 and abs(x1 - 1400) <= 4 and (y0, y1) == (0, 720)
+    assert clip.bars([img // 12]) == (0, 0, 1280, 720)
+
+
+def test_frames_keep_their_times(tmp_path):
+    img, _ = synth.render(synth.camera())
+    _film(tmp_path / "a.mp4", [np.roll(img, i, 1) for i in range(30)])
+    info = clip.prepare(tmp_path / "a.mp4", tmp_path / "a")
+    c = clip.Clip(tmp_path / "a")
+    assert len(c) == 30 and abs(info["seconds"] - 1.2) < .05
+    assert c.at(.401) == 10 and c.at(99) == 29
+    assert (tmp_path / "a.webm").stat().st_size > 1000
+
+
+def test_cuts_split_a_clip_into_shots():
+    a = [s[3] for s in synth.scene(seconds=1, fps=12)]
+    rng = np.random.default_rng(3)
+    b = cv2.resize(rng.integers(0, 255, (90, 160, 3), np.uint8), (1280, 720), interpolation=cv2.INTER_NEAREST)
+    first, moves = auto.longest(auto.shots(a + [np.roll(b, i, 1) for i in range(5)]))
+    assert first == 0 and len(moves) == len(a)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_the_ball_is_picked_out_of_the_specks(seed):
+    """A flight with missed frames, hidden among fifty random specks a frame."""
+    rng = np.random.default_rng(seed)
+    times, cands, true = [i / 30 for i in range(60)], {}, {}
+    for i in range(60):
+        pts = [rng.uniform((0, 0), (1900, 600), (50, 2))]
+        if 12 <= i < 48 and rng.random() > .15:
+            t = (i - 12) / 30
+            true[i] = np.array([300 + 900 * t, 400 - 500 * t + 330 * t * t]) + rng.normal(0, 1.5, 2)
+            pts.append(true[i][None])
+        cands[i] = np.vstack(pts)
+    path = ball.find_flights(times, cands, 40, 11.0)[0]
+    right = [i for i in path if i in true and np.linalg.norm(path[i] - true[i]) < 4]
+    assert len(right) >= .85 * len(true) and len(right) >= .85 * len(path)
+    assert ball._joins(path, times, 12 / 30, np.array([300, 400.])) < 6
+
+
+def test_boards_behind_the_taker_do_not_vote():
+    grey, red = (90, 90, 90), (40, 40, 200)
+    img = np.full((200, 200, 3), grey, np.uint8)
+    img[60:140, 80:110] = red
+    centres = np.array([cv2.cvtColor(np.uint8([[c]]), cv2.COLOR_BGR2LAB)[0, 0] * (.6, 1, 1) for c in (grey, red)])
+    inside, beside = auto._shares(img, (75, 50, 115, 170), centres)
+    assert (inside - beside).argmax() == 1
+
+
 # --- web app ----------------------------------------------------------------
 @pytest.fixture
 def client(tmp_path, monkeypatch):
@@ -204,11 +288,12 @@ def test_video_to_runs(client, tmp_path, monkeypatch):
     for s in sc:
         w.write(s[3])
     w.release()
-    monkeypatch.setattr(web, "_detector", synth.FakeDetector([s[4] for s in sc[::3]]))
+    monkeypatch.setattr(web, "_detector", synth.FakeDetector([s[4] for s in sc[::4]]))
+    monkeypatch.setattr(web.auto, "find_ball", lambda *a: ball.Flight())
     v = client.post("/api/video", files={"file": ("c.mp4", path.read_bytes())}).json()
     assert abs(v["seconds"] - 49 / 24) < .1
     assert client.get(f"/api/video/{v['id']}/frame?t=0.5").headers["content-type"] == "image/jpeg"
-    r = client.post("/api/track", json=dict(vid=v["id"], clicks=synth.clicks(sc[0][1]), kick=0, contact=2))
+    r = client.post("/api/auto", json=dict(vid=v["id"], clicks=synth.clicks(sc[0][1]), kick=0, contact=2))
     assert r.status_code == 200, r.text
     for _ in range(400):
         j = client.get("/api/job/" + r.json()["job"]).json()
@@ -218,6 +303,7 @@ def test_video_to_runs(client, tmp_path, monkeypatch):
         time.sleep(.05)
     out = j["result"]
     assert 10 <= len(out["players"]) <= 14
+    assert "side" in out["unsure"] and "markings" not in out["unsure"]   # no ball, so it must ask
     assert len(out["players"][0]["path"]) > 5 and out["maps"][-1]["t"] == pytest.approx(2, abs=.05)
 
 

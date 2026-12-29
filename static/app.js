@@ -8,8 +8,9 @@ const nm = k => k === "spot" ? "penalty spot" : `${k.endsWith("L") ? "left" : "r
 
 let marks = {}, lines = [], file = null, still = null;      // still: the kick frame (or the screenshot)
 let clip = null, playable = false;                          // clip: {id, fps, seconds}
-let mode = "mark", cur = "box_L", clicks = {}, fit = null, maps = [];
+let mode = "free", cur = "box_L", clicks = {}, fit = null, maps = [];
 let players = [], sel = -1, ball = null, detected = [], openId = "";
+let auto = null, seen = [], unsure = [], kickSet = false;      // auto: the mapping found without help. seen: the ball in the footage
 let kick = 0, contact = 2, now = 0, playing = false, busy = false;
 let view = {x: 0, y: 0, s: 1}, drag = null, shown = null;   // shown: server frame when the browser can't play the clip
 
@@ -56,7 +57,7 @@ function Gnow() {                                            // the camera at th
   if (!fit) return null;
   if (atKick() || !clip) return fit.G;
   const s = tau();
-  if (!maps.length || s < 0 || s > maps[maps.length - 1].t + .1) return null;
+  if (!maps.length || s < maps[0].t - .1 || s > maps[maps.length - 1].t + .1) return null;
   let i = maps.findIndex(m => m.t >= s); if (i < 0) i = maps.length - 1;
   if (i === 0) return maps[0].G;
   const a = maps[i - 1], b = maps[i], k = Math.min(1, (s - a.t) / (b.t - a.t));
@@ -105,8 +106,11 @@ function drawFrame() {
   if (mode === "mark" && atKick()) { for (const k in clicks) dot(scr(clicks[k]), "#f26b21", 6, k === cur); return; }
   if (!G) return;
   const s = Math.max(0, tau());
+  if (tau() < -.02) return;
   if (s > 0 || mode === "run") players.forEach(p => stroke(G, trail(p, s > 0 ? s : length()), COL[p.team], 3));
   players.forEach((p, i) => { const q = where(p, s); if (!q.on) return; const a = ap(G, q.x, q.y); if (a) dot(scr(a), COL[p.team], 7, i === sel); });
+  const b = tau() > 0 && seen.find(q => Math.abs(q[0] - tau()) < .03);
+  if (b) { g.beginPath(); g.arc(...scr([b[1], b[2]]), 11, 0, 7); g.lineWidth = 2.5; g.strokeStyle = "#ffd23f"; g.stroke(); }
   if (ball && s === 0 && mode === "ball") { const b = ap(G, ball.x, ball.y); if (b) dot(scr(b), "#fff", 7, true); }
 }
 function trail(p, s) {
@@ -155,11 +159,58 @@ function drawBoard() {
         "aria-label": `${p.label || "Player"}, ${p.team === "other" ? "keeper or ref" : "team " + p.team}. Arrow keys move.`}, kids));
     });
   }
+  if (mode !== "mark") {
+    if (mode === "free" && s > length() - .05) gaps().filter(q => q.d >= FREE).slice(0, 3).forEach(({a, b, d}) => {
+      const t = el("text", {class: "gapt", x: (a.y + b.y) / 2, y: (a.x + b.x) / 2 - .5}); t.textContent = `${d.toFixed(1)} m`;
+      out.push(el("line", {class: "gap", x1: a.y, y1: a.x, x2: b.y, y2: b.x}), t);
+    });
+  }
   bd.replaceChildren(...out);
   if (keep) bd.querySelector(`[data-id="${keep}"]`)?.focus({preventScroll: true});
 }
 let queued = false;
 function draw() { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; drawFrame(); drawBoard(); }); }
+
+/* ---------- the result: who had space when the ball arrived ---------- */
+const FREE = 2.5;                                             // metres. Positions can be half a metre out, so smaller gaps mean little
+function gaps() {
+  const at = $("#att").value, now = players.map(p => ({p, ...where(p, length())})).filter(q => q.on);
+  const def = now.filter(q => q.p.team !== at && q.p.team !== "other");
+  if (!def.length) return [];
+  return now.filter(q => q.p.team === at && !q.p.taker && q.x < 20 && Math.abs(q.y) < 21).map(a => {
+    const b = def.reduce((m, q) => Math.hypot(q.x - a.x, q.y - a.y) < Math.hypot(m.x - a.x, m.y - a.y) ? q : m);
+    return {a, b, d: Math.hypot(a.x - b.x, a.y - b.y)};
+  }).sort((p, q) => (q.d >= FREE) - (p.d >= FREE) || Math.hypot(p.a.x, p.a.y) - Math.hypot(q.a.x, q.a.y));
+}
+const spot = q => {
+  const near = (q.y < 0) === ($("#side").value === "L"), y = Math.abs(q.y);
+  if (q.x > 16.5) return "edge of the box";
+  if (y > 9.16) return `${near ? "near" : "far"} side of the box`;
+  if (y > 2.5) return q.x <= 5.5 ? `${near ? "near" : "far"} post` : `beyond the six-yard line, ${near ? "near" : "far"} post side`;
+  return q.x <= 5.5 ? "middle of the six-yard box" : "middle of the box";
+};
+const ASK = {markings: ["Place the pitch lines", "mark", "I couldn't read the pitch lines well enough to trust."], kick: ["Check the kick", "kick", "I wasn't sure when the ball was struck."],
+  contact: ["Check the first touch", "contact", "I wasn't sure when the ball was first touched."], side: ["Choose the side", "side", "I couldn't tell which corner it came from."],
+  attacking: ["Choose the attacking team", "att", "I couldn't match the taker's shirt to a team."], delivery: ["Mark the delivery", "ball", "I couldn't tell where the ball was first touched."]};
+function result() {
+  const list = unsure.includes("markings") ? ["markings"] : unsure;   // nothing else can be worked out before the lines
+  $("#ask").hidden = !list.length;
+  $("#asks").replaceChildren(...list.map(k => {
+    const li = document.createElement("li"), b = document.createElement("button"), [name, to, why] = ASK[k]; b.textContent = name;
+    b.onclick = () => { if (to in HINT) setMode(to); else if (to === "kick" || to === "contact") { seek(to === "kick" ? kick : contact); $("#t").focus(); } else $("#" + to).focus(); };
+    li.append(why + " ", b); return li;
+  }));
+  const at = $("#att").value, g = players.length ? gaps() : [], free = g.filter(q => q.d >= FREE);
+  if (players.length) {
+    const time = length().toFixed(2);
+    $("#sum").textContent = `Corner from the ${$("#side").value === "L" ? "left" : "right"}, ${time} s from kick to first touch. ` +
+      (!g.length ? "Set the teams to see who had space." : free.length ? `${free.length} of ${g.length} attackers in the box had ${FREE} m or more to the nearest defender when the ball arrived.` : `Every attacker in the box had a defender within ${FREE} m when the ball arrived.`);
+  } else $("#sum").textContent = list.length ? "Everything else follows once this is settled." : "Load a clip and the kick, the first touch, both teams and every run are worked out for you.";
+  $("#gaps").replaceChildren(...(free.length ? free : g.slice(0, 3)).slice(0, 5).map(({a, d}) => {
+    const li = document.createElement("li"), i = document.createElement("i"), s = document.createElement("span"), b = document.createElement("b");
+    i.style.background = COL[at]; s.textContent = `${a.p.label ? a.p.label + ", " : ""}${spot(a)}, ${Math.max(0, a.x).toFixed(0)} m from the goal line`; b.textContent = `${d.toFixed(1)} m`; b.title = "to the nearest defender"; li.append(i, s, b); return li;
+  }));
+}
 
 /* ---------- editing, shared by the footage and the board ---------- */
 function ready() {
@@ -179,6 +230,7 @@ function setRun(p, q) { p.end = q; p.path = []; }
 function moveTo(p, q) { p.x = q.x; p.y = q.y; p.path = []; if (p.source === "found") p.source = "moved"; }
 function tap(q, i) {
   if (!q) return say("That spot is not on the pitch.", true);
+  if (mode === "free") { if (i >= 0) pick(i); }
   if (mode === "player") { if (i >= 0) pick(i); else { players.push({...q, team: players[sel]?.team || "A", label: "", taker: false, end: null, path: [], source: "added"}); pick(players.length - 1); } }
   if (mode === "run") { if (i >= 0) pick(i); else if (players[sel]) { setRun(players[sel], q); pick(sel); } else say("Pick a player first, or drag from one."); }
   if (mode === "ball") { ball = q; say("Delivery set. Press play to see it, then save."); }
@@ -195,13 +247,13 @@ const toM = p => { const q = fit && ap(fit.H, p.u, p.v); return q && q[0] > -8 &
 cv.onpointerdown = e => {
   if (!still || busy) return; stop(); if (!atKick()) return;
   const p = cpos(e); cv.setPointerCapture(e.pointerId);
-  const i = fit && (mode === "player" || mode === "run") ? near(p.x, p.y, q => { const a = ap(fit.G, q.x, q.y); return a && scr(a); }, 14) : -1;
+  const i = fit && mode !== "mark" && mode !== "ball" ? near(p.x, p.y, q => { const a = ap(fit.G, q.x, q.y); return a && scr(a); }, 14) : -1;
   drag = {p, i, vx: view.x, vy: view.y, moved: false};
 };
 cv.onpointermove = e => {
   if (!drag) return; const p = cpos(e);
   if (!drag.moved && Math.hypot(p.x - drag.p.x, p.y - drag.p.y) < 5) return; drag.moved = true;
-  if (drag.i >= 0) pull(toM(p), drag.i); else { view.x = drag.vx - (p.x - drag.p.x) / view.s; view.y = drag.vy - (p.y - drag.p.y) / view.s; clampView(); draw(); }
+  if (drag.i >= 0 && mode !== "free") pull(toM(p), drag.i); else { view.x = drag.vx - (p.x - drag.p.x) / view.s; view.y = drag.vy - (p.y - drag.p.y) / view.s; clampView(); draw(); }
 };
 cv.onpointercancel = () => drag = null;
 cv.onpointerup = () => {
@@ -219,7 +271,7 @@ bd.onpointerdown = e => {
   if (mode === "mark") return; if (!atKick()) seek(kick);
   bd.setPointerCapture(e.pointerId); bdrag = {p: bpos(e), i: id.startsWith("p:") ? +id.slice(2) : -1, moved: false};
 };
-bd.onpointermove = e => { if (!bdrag) return; const p = bpos(e); if (!bdrag.moved && Math.hypot(p.x - bdrag.p.x, p.y - bdrag.p.y) < .35) return; bdrag.moved = true; if (bdrag.i >= 0 && mode !== "ball") pull(p, bdrag.i); };
+bd.onpointermove = e => { if (!bdrag) return; const p = bpos(e); if (!bdrag.moved && Math.hypot(p.x - bdrag.p.x, p.y - bdrag.p.y) < .35) return; bdrag.moved = true; if (bdrag.i >= 0 && mode !== "ball" && mode !== "free") pull(p, bdrag.i); };
 bd.onpointercancel = () => bdrag = null;
 bd.onpointerup = () => { if (!bdrag) return; const d = bdrag; bdrag = null; if (d.moved) { if (d.i >= 0 && mode !== "ball") pick(d.i); return; } tap(d.p, mode === "ball" ? -1 : d.i); };
 bd.onkeydown = e => {
@@ -235,6 +287,8 @@ function choose(k) { cur = k; $("#mname").textContent = nm(k); $("#mdel").hidden
 let fitNo = 0;
 async function refit() {
   const n = ++fitNo, count = Object.keys(clicks).length; choose(cur); maps = [];
+  $("#redo").hidden = !clip || count < 4;
+  if (!count && auto) { fit = auto.fit; maps = auto.maps; $("#acc").textContent = "Found automatically. The yellow lines should sit on the real ones."; steps(); draw(); return; }
   if (count < 4) { fit = null; $("#acc").textContent = `${count} of 4 placed`; steps(); draw(); return; }
   try {
     const r = await (await post("/api/fit", {clicks})).json(); if (n !== fitNo) return; fit = r;
@@ -243,7 +297,7 @@ async function refit() {
     else {
       const md = e[e.length >> 1][1], [w, x] = e[0];
       $("#acc").textContent = `Usually within ${md.toFixed(2)} m. Least sure: ${nm(w)}, ${x.toFixed(2)} m.`;
-      say(x > 2 ? `Check the ${nm(w)}. It disagrees with the others.` : "The yellow lines should sit on the real ones. If they do, go on to players.", x > 2);
+      say(x > 2 ? `Check the ${nm(w)}. It disagrees with the others.` : "The yellow lines should sit on the real ones. If they do, press \"Work out the rest\".", x > 2);
     }
   } catch (x) { if (n !== fitNo) return; fit = null; $("#acc").textContent = ""; say(x.message, true); }
   steps(); draw();
@@ -251,18 +305,19 @@ async function refit() {
 $("#mdel").onclick = () => { delete clicks[cur]; refit(); };
 
 /* ---------- steps ---------- */
-const HINT = {mark: "Choose a dot on the board, then click the same spot in the footage.", player: "Find players, then fix any mistakes.",
+const HINT = {free: "Press play to watch it back. Use the other tabs to correct anything.", mark: "Choose a dot on the board, then click the same spot in the footage.", player: "Find players, then fix any mistakes.",
   run: "Drag from a player to where they ended up.", ball: "Click where the ball was first touched."};
 function setMode(m) {
   mode = m; stop(); if (still || players.length) seek(kick);
   $$("[data-p]").forEach(d => d.hidden = d.dataset.p !== m); pick(sel);
   $("#track").hidden = !clip;
-  $("#runhelp").textContent = clip ? "Track everyone from the kick to first contact, or drag from a player to where they ended up." : "Drag from each player to where they were at first contact, on either picture.";
-  if (m !== "mark" && still && !fit) ready(); else say(HINT[m]);
+  $("#runhelp").textContent = clip ? "Drag from a player to where they ended up to correct a run. If you moved the kick or the first touch, follow everyone again." : "Drag from each player to where they were at first contact, on either picture.";
+  if (m !== "mark" && m !== "free" && still && !fit) ready(); else say(HINT[m]);
   steps(); draw();
 }
 function steps() {
-  const done = {mark: !!fit, player: players.length > 0, run: players.some(p => p.end), ball: !!ball};
+  const done = {free: false, mark: !!fit, player: players.length > 0, run: players.some(p => p.end), ball: !!ball};
+  result();
   $$("#steps button").forEach(b => { b.classList.toggle("done", done[b.dataset.m]); b.dataset.m === mode ? b.setAttribute("aria-current", "step") : b.removeAttribute("aria-current"); });
 }
 $$("#steps button").forEach(b => b.onclick = () => setMode(b.dataset.m));
@@ -291,7 +346,7 @@ function icon() { $("#pic").setAttribute("d", playing ? "M5 4h4v12H5zM11 4h4v12h
 $("#play").onclick = async () => {
   if (playing) return stop();
   if (busy || (!players.length && !clip)) return say("Add some players and runs first, then play them back.", true);
-  if (mode === "mark" && players.length) setMode("run");
+  if (mode === "mark" && players.length) setMode("free");
   if (now < kick - .01 || now >= contact - .02) seek(kick);
   const rate = +$("#speed").value; playing = true; icon();
   if (clip && playable) { vEl.playbackRate = rate; vEl.currentTime = now; try { await vEl.play(); } catch { playable = false; } }
@@ -306,16 +361,16 @@ $("#play").onclick = async () => {
 };
 $("#speed").onchange = () => vEl.playbackRate = +$("#speed").value;
 $("#setkick").onclick = async () => {
-  if (busy) return; stop(); const t = now;
-  if (contact <= t + .3) contact = Math.min(clip.seconds, t + 2);
+  if (busy) return; stop(); const t = now; kickSet = true;
+  if (contact <= t + .3) contact = Math.min(clip.seconds, t + 1.4);
   try { still = await picture(`/api/video/${clip.id}/frame?t=${t}`); } catch (e) { return say(e.message, true); }
-  const had = Object.keys(clicks).length || players.length;
-  kick = t; clicks = {}; fit = null; maps = []; players = []; detected = []; ball = null; sel = -1; flags(); $("#setkick").classList.add("set"); refit(); setMode("mark");
-  say(had ? "Kick moved. The markings and players belonged to the old frame, so place them again." : "Kick set. Now match the markings on this frame.");
+  kick = t; clicks = {}; players = []; detected = []; ball = null; seen = []; sel = -1; flags(); $("#setkick").classList.add("set");
+  if (auto) return run({kick});
+  fit = null; maps = []; refit(); setMode("mark"); say("Now match the markings on this frame.");
 };
 $("#setcon").onclick = () => {
   if (now < kick + .3) return say("First contact should be at least 0.3 seconds after the kick.", true);
-  stop(); contact = now; flags(); $("#setcon").classList.add("set"); say(fit ? "First contact set. Go to runs and track them." : "First contact set.");
+  stop(); contact = now; flags(); $("#setcon").classList.add("set"); if (auto) run({kick, contact}); else say("First contact set.");
 };
 
 /* ---------- finding and tracking ---------- */
@@ -325,51 +380,69 @@ async function work(btn, text, fn) {
   busy = false; btn.disabled = false; btn.textContent = was; steps(); draw();
 }
 const fresh = p => ({x: p.x, y: p.y, team: p.team, label: "", taker: false, end: p.end || null, path: p.path || [], source: "found"});
-$("#find").onclick = () => ready() && still && work($("#find"), "Looking for players.", async () => {
-  const f = new FormData(); f.append("clicks", JSON.stringify(clicks));
+async function find() {
+  const f = new FormData(), hand = Object.keys(clicks).length >= 4;
+  if (hand) f.append("clicks", JSON.stringify(clicks));
   if (clip) { f.append("vid", clip.id); f.append("t", kick); } else f.append("file", file);
   const r = await (await api("/api/detect", {method: "POST", body: f})).json();
-  detected = r.players; players = r.players.map(fresh); pick(-1);
+  if (!hand && !r.sure) { setMode("mark"); throw Error("I couldn't read the pitch lines on this one. Place five by hand, then press \"Find players\"."); }
+  if (!hand) { auto = {fit: r.fit, maps: []}; refit(); }
+  detected = r.players; players = r.players.map(fresh); setMode("player"); pick(-1);
   say(players.length ? `Found ${players.length}. Add anyone missed and check the teams, especially in the crowd.` : "Found nobody on the pitch. Check the markings, or click to add players.", !players.length);
-});
-$("#track").onclick = () => ready() && work($("#track"), "Following players from the kick to first contact.", async () => {
-  $("#bar").hidden = false; const fill = $("#bar div"); fill.style.width = "2%";
+}
+$("#find").onclick = () => ready() && still && work($("#find"), "Looking for players.", find);
+
+/* ---------- the automatic run ---------- */
+async function run(more = {}) {
+  if (busy || !clip) return; busy = true; stop(); $("#wait").hidden = false; const fill = $("#bar div"); let next = null;
   try {
-    const {job} = await (await post("/api/track", {vid: clip.id, clicks, kick, contact})).json(); let r;
-    do { await new Promise(s => setTimeout(s, 400)); r = await (await api("/api/job/" + job)).json(); fill.style.width = Math.max(2, 100 * r.progress) + "%"; if (r.error) throw Error(r.error); } while (!r.result);
-    const a = r.result; detected = a.players.map(({path, ...p}) => p); maps = a.maps; players = a.players.map(fresh); pick(-1); seek(kick);
+    const {job} = await (await post("/api/auto", {vid: clip.id, ...more})).json(); let r;
+    do { await new Promise(s => setTimeout(s, 400)); r = await (await api("/api/job/" + job)).json(); fill.style.width = Math.max(2, 100 * r.progress) + "%"; if (r.doing) { $("#wt").textContent = r.doing; say(r.doing + "."); } if (r.error) throw Error(r.error); } while (!r.result);
+    const a = r.result; unsure = a.unsure; seen = a.ball; kick = a.kick; contact = a.contact; ball = a.delivery; fit = a.fit; maps = a.maps; auto = a.fit ? {fit, maps} : null;
+    detected = a.players.map(({path, ...p}) => p); players = a.players.map(p => ({...fresh(p), taker: !!p.taker}));
+    if (a.side) $("#side").value = a.side; if (a.attacking) $("#att").value = a.attacking;
+    if (!more.clicks) clicks = {};
+    still = await picture(`/api/video/${clip.id}/frame?t=${kick}`); next = auto ? "free" : "mark";
     const n = a.players.filter(p => p.partial).length;
-    say(`Followed ${players.length} players.${n ? ` ${n} were only seen for part of the time, so check them.` : ""} Press play to watch.`);
-  } finally { $("#bar").hidden = true; }
-});
+    r = !auto ? "I couldn't read the pitch lines on this one. Place five by hand and the rest will follow." : unsure.length ? "Done, but there are things to check." : `Followed ${players.length} players${n ? `, ${n} of them for only part of the time` : ""}. Press play to watch it back.`;
+    next = [next, r];
+  } catch (e) { next = [auto ? "free" : "mark", e.message, true]; }
+  busy = false; $("#wait").hidden = true; flags(); pick(-1); setMode(next[0]); refit(); say(next[1], next[2]); draw();
+}
+$("#redo").onclick = () => run({clicks, at: kick, ...(kickSet ? {kick} : {})});
+$("#track").onclick = () => run({kick, contact});
 
 /* ---------- the selected player ---------- */
-$$("[data-t]").forEach(b => b.onclick = () => { if (players[sel]) { players[sel].team = b.dataset.t; pick(sel); } });
+$$("[data-t]").forEach(b => b.onclick = () => { if (players[sel]) { players[sel].team = b.dataset.t; pick(sel); steps(); } });
 $("#lab").oninput = () => { if (players[sel]) { players[sel].label = $("#lab").value; draw(); } };
 $("#taker").onchange = () => { if (players[sel]) players[sel].taker = $("#taker").checked; };
 $("#rdel").onclick = () => { const p = players[sel]; if (p) { p.end = null; p.path = []; pick(sel); steps(); } };
 $("#pdel").onclick = () => { if (players[sel]) { players.splice(sel, 1); pick(-1); steps(); } };
-$("#side").onchange = draw;
+const settle = k => () => { unsure = unsure.filter(u => u !== k); steps(); draw(); };
+$("#side").onchange = settle("side"); $("#att").onchange = settle("attacking");
 
 /* ---------- loading ---------- */
 async function picture(src) { const i = new Image(); i.src = src; try { await i.decode(); } catch { throw Error("That picture could not be opened."); } return i; }
 function cover(t, x) { $("#dt").textContent = t; $("#dx").textContent = x; $("#drop").hidden = false; }
 function clear() {
-  stop(); clicks = {}; fit = null; maps = []; players = []; sel = -1; ball = null; detected = []; openId = ""; kick = 0; contact = 2; now = 0; shown = null;
+  stop(); clicks = {}; fit = null; maps = []; players = []; sel = -1; ball = null; detected = []; auto = null; seen = []; unsure = []; kickSet = false; openId = ""; kick = 0; contact = 2; now = 0; shown = null;
   $("#notes").value = $("#swing").value = $("#out").value = ""; $("#acc").textContent = ""; $("#fresh").hidden = true; $$(".set").forEach(b => b.classList.remove("set"));
 }
 $("#file").onchange = async e => {
   const f = e.target.files[0]; if (!f || busy) return; clear(); file = f; clip = null; still = null; playable = false; vEl.removeAttribute("src");
   try {
     if (f.type.startsWith("video")) {
-      say("Loading the clip."); const d = new FormData(); d.append("file", f);
+      say("Loading the clip."); $("#drop").hidden = true; $("#wait").hidden = false; $("#wt").textContent = "Loading the clip"; $("#bar div").style.width = "0"; const d = new FormData(); d.append("file", f);
       const c = await (await api("/api/video", {method: "POST", body: d})).json();
-      playable = await new Promise(ok => { vEl.onloadeddata = () => ok(vEl.videoWidth > 0); vEl.onerror = () => ok(false); setTimeout(() => ok(false), 8000); vEl.src = URL.createObjectURL(f); vEl.load(); });
+      playable = await new Promise(ok => { vEl.onloadeddata = () => ok(vEl.videoWidth > 0); vEl.onerror = () => ok(false); setTimeout(() => ok(false), 8000); vEl.src = `/api/video/${c.id}/play`; vEl.load(); });
       clip = c; contact = Math.min(2, c.seconds); still = await picture(`/api/video/${c.id}/frame?t=0`);
-    } else still = await picture(URL.createObjectURL(f));
-    $("#drop").hidden = true; $("#clipbtns").hidden = !clip; flags(); resetView(); refit(); setMode("mark");
-    if (clip) say("Move to the moment of the kick and press \"Kick is here\". Then do the same for first contact.");
-  } catch (x) { clip = still = null; $("#drop").hidden = false; $("#clipbtns").hidden = true; say(x.message, true); draw(); }
+      $("#clipbtns").hidden = false; flags(); resetView(); await run();
+      if (c.cut) say("Only the first 20 seconds were used. " + $("#msg").textContent);
+    } else {
+      still = await picture(URL.createObjectURL(f)); $("#drop").hidden = true; $("#clipbtns").hidden = true; flags(); resetView(); refit(); setMode("mark");
+      await work($("#find"), "Reading the pitch lines and looking for players.", find);
+    }
+  } catch (x) { clip = still = null; $("#wait").hidden = true; $("#drop").hidden = false; $("#clipbtns").hidden = true; say(x.message, true); draw(); }
   e.target.value = ""; lib();
 };
 $("#zin").onclick = () => zoom(1.5); $("#zout").onclick = () => zoom(1 / 1.5); $("#zfit").onclick = () => still && resetView();
@@ -380,12 +453,12 @@ const corner = () => ({id: openId, team: $("#team").value.trim(), side: $("#side
 $("#save").onclick = () => work($("#save"), "Saving.", async () => {
   const c = await (await post("/api/corners", corner())).json(); openId = c.id; $("#fresh").hidden = false; await lib(); say("Saved. Load the next corner when you are ready.");
 });
-function blank() { clear(); clip = still = file = null; cover("Load a corner", "Pick a frame where the penalty box lines are clear. Everything stays on the machine running this app."); $("#clipbtns").hidden = true; flags(); refit(); setMode("mark"); lib(); }
+function blank() { clear(); clip = still = file = null; cover("Load a clip of a corner", "One continuous shot from the main camera, starting a second or two before the kick. Everything stays on the machine running this app."); $("#clipbtns").hidden = true; flags(); refit(); setMode("free"); lib(); }
 $("#fresh").onclick = () => { blank(); say("Load the next corner."); };
 function open(c) {
   if (busy) return; clear(); clip = still = file = null; players = c.players.map(p => ({...p, path: p.path || []})); ball = c.delivery; detected = c.detected || []; openId = c.id; contact = c.seconds || 2;
   $("#team").value = c.team || ""; $("#side").value = c.side; $("#att").value = c.attacking; $("#swing").value = c.swing; $("#out").value = c.outcome; $("#notes").value = c.notes;
-  $("#fresh").hidden = false; cover("Playing on the board only", "Clips aren't saved with a corner. Load a new one here."); $("#clipbtns").hidden = true; flags(); refit(); setMode("run"); say("Opened on the board. Press play to watch it back."); lib(); rep();
+  $("#fresh").hidden = false; cover("Playing on the board only", "Clips aren't saved with a corner. Load a new one here."); $("#clipbtns").hidden = true; flags(); refit(); setMode("free"); say("Opened on the board. Press play to watch it back."); lib(); rep();
 }
 async function lib() {
   const rows = await (await api("/api/corners")).json();
@@ -405,5 +478,5 @@ $("#team").oninput = $("#sug").oninput = rep;
 (async () => {
   const m = await (await api("/api/marks")).json(); marks = m.marks; lines = m.lines;
   dense = lines.map(l => l.flatMap((a, i) => { const b = l[i + 1]; if (!b) return [a]; const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]))); return Array.from({length: n}, (_, k) => [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]); }));
-  flags(); refit(); setMode("mark"); say("Load a screenshot of a corner, or a clip of a few seconds, to begin."); await lib();
+  flags(); refit(); setMode("free"); say("Load a clip of a corner to begin. A screenshot works too, but can't show runs."); await lib();
 })().catch(e => say(e.message, true));
