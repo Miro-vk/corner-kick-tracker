@@ -123,7 +123,7 @@ def test_a_sliver_of_the_other_end_does_not_cost_the_image(tmp_path):
     for f in (tmp_path / "in").rglob("labels/*.txt"):
         v = f.read_text().split()
         k = np.array(v[5:], float).reshape(32, 3)
-        other = 17 if k[:13, 2].sum() else 0        # one point of the end that is not in view
+        other = 17 if k[:13, 2].sum() else 1        # one point of the end that is not in view
         k[other] = (.98, .5, 2)
         f.write_text(" ".join(v[:5] + [str(x) for x in k.ravel()]))
     r = points.convert(tmp_path / "in", tmp_path / "out")
