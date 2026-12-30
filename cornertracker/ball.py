@@ -274,9 +274,21 @@ def _joins(path, times, t0, start):
     return float(max(np.sqrt((e[1:]**2).mean()), e[0] / 2))
 
 
+def _slips_away(times, maps, spot, kick, w, h):
+    """True if the camera loses sight of the spot around the kick.
+
+    A ball that leaves the picture looks just like a ball that was kicked.
+    """
+    near = [m.to_image([spot])[0] for t, m in zip(times, maps) if kick - .1 <= t <= kick + .25]
+    inside = [.01 * w < u < .99 * w and .01 * h < v < .99 * h for u, v in near]
+    return any(inside) and not all(inside)
+
+
 def find(frames, times, maps, detector) -> Flight:
     """Everything about the ball in one corner: side, kick, flight and first touch."""
     out, n = Flight(), len(frames)
+    h, w = frames[0].shape[:2]
+    lost = lambda spot, t: _slips_away(times, maps, spot, t, w, h)
     options = []
     for spot, seen in find_spots(frames, maps, detector):
         kicks, colour = find_kicks(frames, maps, spot, seen)
@@ -331,11 +343,11 @@ def find(frames, times, maps, detector) -> Flight:
         if options:                      # a kick, but the ball was lost after it
             spot, k, sure, _ = max(options, key=lambda q: (q[2], q[1]))
             out.spot, out.side = spot, "L" if spot[1] < 0 else "R"
-            out.kick, out.kick_sure = float((times[k - 1] + times[k]) / 2), sure
+            out.kick, out.kick_sure = float((times[k - 1] + times[k]) / 2), sure and not lost(spot, (times[k - 1] + times[k]) / 2)
         return out
     _, spot, kick, path, sure = best
     out.spot, out.side = spot, "L" if spot[1] < 0 else "R"
-    out.kick, out.kick_sure = float(max(kick, times[0])), sure
+    out.kick, out.kick_sure = float(max(kick, times[0])), sure and not lost(spot, kick)
     out.seen = []
     for i in sorted(path):
         q = maps[i].G @ np.linalg.inv(maps[mid].G) @ (*path[i], 1)

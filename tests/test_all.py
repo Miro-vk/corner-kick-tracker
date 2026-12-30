@@ -231,6 +231,32 @@ def test_a_model_that_sees_a_pitch_in_nothing_is_ignored():
         pass
 
 
+@pytest.mark.parametrize("look,f", [((9.0, -4.0), 2300), ((8.0, 4.0), 2600)])
+def test_the_goal_says_roughly_where_the_camera_is(look, f):
+    """The goal alone must put the camera near enough for the lines to finish the job."""
+    from cornertracker import goal
+    P = synth.camera(look, f)
+    img, _ = synth.render(P, [])
+    q = np.c_[goal.CORNERS, np.ones(4)] @ P.T
+    px = (q[:, :2] / q[:, 2:]).round().astype(int)
+    for a, b in ((0, 1), (2, 3), (1, 3)):
+        cv2.line(img, tuple(map(int, px[a])), tuple(map(int, px[b])), (250, 250, 250), 5)
+    s = autopitch.WORK / synth.W
+    small = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    got = goal.cameras(goal.Goal(px * s, 1.0), small.shape[1], small.shape[0])
+    grid = np.array([(5.5, -9.16), (5.5, 9.16), (16.5, 0.), (11., 0.)])
+    miss = [np.linalg.norm(autopitch._project(G[None], grid)[0] - truth_px(P, grid) * s, axis=1).max() for G in got]
+    assert len(got) and min(miss) < 40
+
+
+def test_a_kick_is_not_certain_if_the_camera_pans_off_the_ball():
+    t = np.arange(0, 1, .04)
+    still = pitch.PitchMap(np.array([[1., 0, 500], [0, 10, 400], [0, 0, 1]]), (500, 400))
+    pan = [pitch.PitchMap(np.array([[1., 0, 500 + 2000 * max(0, q - .5)], [0, 10, 400], [0, 0, 1]]), (500, 400)) for q in t]
+    assert not ball._slips_away(t, [still] * len(t), (.5, 10.), .5, 900, 800)
+    assert ball._slips_away(t, pan, (.5, 10.), .5, 900, 800)
+
+
 def _film(path, frames, fps=25):
     h, w = frames[0].shape[:2]
     out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))

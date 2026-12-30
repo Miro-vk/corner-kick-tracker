@@ -34,6 +34,7 @@ A screenshot works too, but gives positions and no runs.
 | Any upload to clean frames | `clip.py` | Crops black bars, keeps every frame's true time, writes a small copy the browser can play |
 | Finding the pitch | `autopitch.py` | Neighbouring frames are laid over each other so players fade and faint lines stand out. White lines are matched to the real markings in every way that fits, and impossible cameras are thrown out. Several frames must agree |
 | A faster first guess (optional) | `pitchmodel.py` | A trained YOLO pose model finds 11 points of the box. Its guess is slid onto the painted lines and must score as well as any other |
+| Finding the goal | `goal.py` | Small grounds are filmed from low down with little paint showing. The goal frame is always 7.32 × 2.44 m, so it limits where the camera can be, and the painted lines settle the rest |
 | Finding the ball | `ball.py` | Learns how the ball looks on its spot, then looks for one small speck moving fast along a smooth curve that starts there |
 | Putting it together | `auto.py` | Splits the clip into shots, picks the attacking team from the taker's shirt, and records what it is unsure of |
 | Pixels to metres | `pitch.py` | Homography from the markings. Hand-placed ones are checked by leaving each one out |
@@ -46,7 +47,7 @@ A screenshot works too, but gives positions and no runs.
 
 ## Tested so far
 
-**Five real corners, with no input at all.** Four Premier League broadcast clips and one non-league stream, from both sides, near and far flags, day and night. They are not in this repo. Kick times were checked by eye on frames, about 0.05 s apart.
+**Nine real corners, with no input at all.** Four Premier League broadcast clips and five from small grounds, from both sides, day and night. They are not in this repo. Kick times were checked by eye on frames.
 
 | Clip | Pitch lines | Side | Attacking team | Kick, found (by eye) | First touch |
 |---|---|---|---|---|---|
@@ -54,9 +55,13 @@ A screenshot works too, but gives positions and no runs.
 | Newcastle v Arsenal | right | right | right | 2.71 s (2.72) | right |
 | Hull v Liverpool, night | right | right | right | 1.53 s (1.63) | about 0.1 s early |
 | Burnley v Arsenal | right | right | right | 0.79 s (0.80) | right |
-| Southport v Merthyr, night | **not found, asks for help** | asks | asks | asks | asks |
+| Darlington v Scarborough | right | right | right | 4.49 s (about 4.5) | asks |
+| Worcester City v Leiston, night | right | right | **wrong, but asks** | 7.42 s (about 7.45), asks | asks |
+| South Shields v Darlington, night | right | right | **wrong, but asks** | 0.93 s (about 0.95) | 2.69 s, not checked |
+| Southport v Merthyr, night | right | right | right | asks: the camera pans off the ball first | asks |
+| Southport v Bedford, sunshine | **not found, asks** | asks | asks | asks | asks |
 
-The method was tuned on these same clips, so expect it to do worse on new ones. Low cameras, worn lines and lens bend are the known weak spot, which is most non-league footage. With five markings placed by hand it followed 14 to 18 players on the Southport clip, but still not the ball.
+When the last four small-ground clips were first tried, the tracker read none of them. Using the goal frame fixed three, and the older Southport night clip. The method has now been tuned on all nine, so expect it to do worse on new ones. Known weak spots are paint too faint to see, striped shirts, and players packed in front of the goal: on the small-ground clips several players get the wrong team or are missed.
 
 The runs in those clips have **not** been checked against true positions, only by watching them back. Expect swaps and missing players in a crowded six-yard box.
 
@@ -64,7 +69,7 @@ The runs in those clips have **not** been checked against true positions, only b
 
 **Simulated corners.** `python -m pytest -s` runs 20 trials with 12% missed detections, plus tests of each step. The simulation is kinder than real football.
 
-A clip takes 40 to 70 seconds after loading on two CPU cores with OpenVINO, and loading takes another 10 to 30.
+A clip takes 30 to 80 seconds after loading on two CPU cores with OpenVINO, and loading takes another 10 to 30.
 
 ## Training a model for the pitch lines
 
@@ -74,19 +79,18 @@ The line finder struggles with worn paint and low cameras. [`training/train_pitc
 
 To add your own footage, load a clip, get the yellow lines right, and press *Save frames for training* on the Markings tab. Up to twelve labelled frames go to `data/training/`, which git ignores.
 
-No trained model is included. To use yours, put `pitch-points.onnx` in `models/` and restart. The tracker works the same without it, only slower.
+No trained model is included. To use yours, put `pitch-points.onnx` in `models/` and restart. The tracker works without it.
 
 What the first one did, trained on 185 public images:
 
 | | Result |
 |---|---|
 | 41 unseen goal ends, same kind of wide shots as the training images | all within 1 m, typically 0.26 m |
-| The five clips above, model alone at full size | nothing found on Man Utd, up to 17 m out on Newcastle while 98% confident |
+| The first five clips, model alone at full size | nothing found on Man Utd, up to 17 m out on Newcastle while 98% confident |
 | The four Premier League clips, frames shrunk to look like the training images | mostly 1 to 3 m out |
 | The same, then slid onto the painted lines | within about 0.5 m on 28 of 32 frames; the other 4 were rejected or outvoted |
-| Southport | still not found |
 
-So the tracker shows the model each frame at several sizes, never trusts it alone, and goes back to the full search if two frames do not agree. On the four clips that work, it gives the same positions as before (within 0.5 m) and the pitch step takes 12 to 23 seconds instead of 25 to 42. It has not fixed non-league footage. That needs training images from grounds like Southport's.
+So the tracker shows the model each frame at several sizes and never trusts it alone. The goal frame now does most of this job without a model: with the model removed, the Worcester, Southport night and Newcastle clips give the same results.
 
 The public images are [football-field-detection](https://universe.roboflow.com/roboflow-jvuqo/football-field-detection-f07vi) by Roboflow, CC BY 4.0. Ultralytics YOLO, and by its makers' terms any model trained with it, is AGPL-3.0.
 

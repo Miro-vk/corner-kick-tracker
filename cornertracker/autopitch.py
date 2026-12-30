@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 from scipy.optimize import least_squares
 
+from . import goal
 from .pitch import LINES, PitchMap
 
 WORK = 1280
@@ -65,8 +66,11 @@ def _streaks(v, reach=17, turns=24):
     return best
 
 
-def line_mask(img, boxes=(), skip=None):
-    """White, thin, on grass. Players and on-screen graphics are blanked out."""
+def line_mask(img, boxes=(), skip=None, faint=False):
+    """White, thin, on grass. Players and on-screen graphics are blanked out.
+
+    Faint lets worn paint through, and some mown stripes and shadows with it.
+    """
     grass = grass_mask(img)
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     L = lab[..., 0]
@@ -88,7 +92,7 @@ def line_mask(img, boxes=(), skip=None):
     # so measure it against the grain of the grass in this picture.
     mid = np.median(run[inner])
     grain = 1.48 * np.median(np.abs(run[inner] - mid)) + .3
-    lo = min(mid + max(3.0, 5 * grain), 24.0)   # v stops at 40, so crisp turf cannot hide a line
+    lo = min(mid + (max(1.2, 2 * grain) if faint else max(3.0, 5 * grain)), 24.0)   # v stops at 40, so crisp turf cannot hide a line
     weak = ((run > lo) & (v > .55 * run) & inner).astype(np.uint8) * 255
     fat = cv2.morphologyEx(weak, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
     weak[cv2.dilate(fat, np.ones((5, 5), np.uint8)) > 0] = 0   # shirts, boots, boards
@@ -399,8 +403,11 @@ def _explained(G, pix, w, h):
     return float((hit * 1.0 + (~hit & other) * .5).mean())
 
 
-def _refine(G, mask, w, h):
-    """Slide the camera until each marking sits on the white next to it."""
+def _refine(G, mask, w, h, frame=None):
+    """Slide the camera until each marking sits on the white next to it.
+
+    With a goal frame (4 pixels), the camera must keep the goal in place too.
+    """
     ok, f, C, R = _camera(G[None], w, h)
     if not ok[0]:
         return G
@@ -411,16 +418,22 @@ def _refine(G, mask, w, h):
         K = np.array([[np.exp(x[0]), 0, w / 2], [0, np.exp(x[0]), h / 2], [0, 0, 1.0]])
         c = x[1:4] * 10
         return K @ np.c_[Rm[:, 0], Rm[:, 1], -Rm @ c]
+    def hold(x):
+        if frame is None:
+            return np.zeros(0)
+        q = (goal.CORNERS - x[1:4] * 10) @ cv2.Rodrigues(x[4:7])[0].T
+        px = q[:, :2] / q[:, 2:] * np.exp(x[0]) + (w / 2, h / 2)
+        return ((px - frame) * 2).ravel()
     # First match the ideal camera to the guess itself.
     grid = np.array([(a, b, 1.0) for a in (0, 8, 16.5, 28) for b in (-24, -8, 8, 24)])
-    goal = _project(G[None], grid[:, :2])[0]
-    use = (np.abs(goal) < 3 * w).all(1)
+    want = _project(G[None], grid[:, :2])[0]
+    use = (np.abs(want) < 3 * w).all(1)
     if use.sum() < 6:
         return G
     size = [.05, .5, .5, .3, .02, .02, .02]
     def res0(x):
         q = grid[use] @ build(x).T
-        return (q[:, :2] / q[:, 2:] - goal[use]).ravel()
+        return (q[:, :2] / q[:, 2:] - want[use]).ravel()
     x = least_squares(res0, x, loss="soft_l1", f_scale=5, x_scale=size, max_nfev=60).x
     white = mask > 0
     pts, tan = MODEL, TANGENT
@@ -454,7 +467,7 @@ def _refine(G, mask, w, h):
         wt = np.clip(1 / np.sqrt(np.maximum(n[good] / .05, 1)), .1, 1)
         def res(x):
             q = np.c_[W, np.ones(len(W))] @ build(x).T
-            return ((q[:, :2] / q[:, 2:] - target) * N).sum(1) * wt
+            return np.r_[((q[:, :2] / q[:, 2:] - target) * N).sum(1) * wt, hold(x)]
         x = least_squares(res, x, loss="soft_l1", f_scale=.5, x_scale=size, max_nfev=25).x
     # The lens and the crop are never quite the ideal camera, so finish with a
     # little freedom, held close to the camera solution by a grid of anchors.
@@ -473,13 +486,46 @@ def _refine(G, mask, w, h):
     return (G @ S + (G @ S) * r.x.reshape(3, 3)) @ np.linalg.inv(S)
 
 
+def _by_goal(img, mask, grass, L, dist, field, boxes, pix, each=12):
+    """Guesses that start from a goal frame, refined and scored: [(score, G)]."""
+    h, w = mask.shape
+    look = np.array([(5.5, -9.16), (5.5, 9.16), (16.5, -9), (16.5, 9), (11, 0)])
+    out = []
+    for g in goal.find(img, grass):
+        G = goal.cameras(g, w, h)
+        G = G[_camera(G, w, h)[0]] if len(G) else G
+        if not len(G):
+            continue
+        best = []
+        for i in np.argsort(-_score(G, COARSE, dist, field, 8.0)[0]):
+            c = _project(G[i][None], look)[0]
+            if all(np.abs(c - q).max() > 10 for q, _ in best):
+                best.append((c, G[i]))
+            if len(best) >= each:
+                break
+        done = []
+        for _, x in best:
+            r = _refine(x, mask, w, h, g.px)
+            p = _project(r[None], look)[0]
+            if any(np.abs(p - q).max() < 3 for q in done) or not _camera(r[None], w, h)[0][0]:
+                continue
+            done.append(p)
+            feet = np.abs(_project(r[None], goal.CORNERS[[0, 2], :2])[0] - g.px[[0, 2]]).max() / g.tall
+            if feet > .2:      # the lines pulled it off the goal, so one of them is not what it seems
+                continue
+            # The goal already agrees, so stray white (other sports' lines,
+            # touchlines, hoardings) counts against it less.
+            out.append((_evidence(r, L, dist, field, boxes) * (.6 + .4 * _explained(r, pix, w, h)), r))
+    return out
+
+
 def find(frame, boxes=(), skip=None, hints=(), search=True) -> Found | None:
     """Map the pitch in one frame, or None if the markings are not clear enough.
 
-    Hints are homographies (metres to pixels) from somewhere else, such as a
-    trained model. They get no credit for that: they are refined and scored
-    against the painted lines like every other guess. With search=False only the
-    hints are tried, which takes a fraction of the time.
+    Three sources of guesses: the painted lines themselves, the goal frame, and
+    hints (metres to pixels) from a trained model. None gets credit for where it
+    came from: all are refined and scored against the painted lines. With
+    search=False the slow first source is left out.
     """
     s = WORK / frame.shape[1]
     img = cv2.resize(frame, None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
@@ -487,33 +533,24 @@ def find(frame, boxes=(), skip=None, hints=(), search=True) -> Found | None:
     boxes = np.asarray(boxes, float).reshape(-1, 4) * s
     if skip is not None:
         skip = cv2.resize(skip.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
-    mask, grass, L = line_mask(img, boxes, skip)
-    lines = find_lines(mask) if search else []
-    G = np.concatenate([_guesses(lines, w, h), _three_line_guesses(lines, w, h)]) if len(lines) >= 4 else np.zeros((0, 3, 3))
-    G = G[_sized(G, w)] if len(G) else G
-    if not len(G) and not len(hints):
-        return None
-    dist = cv2.distanceTransform(255 - mask, cv2.DIST_L2, 3)
-    ys, xs = np.nonzero(mask)
-    pix = np.c_[xs, ys][:: max(1, len(xs) // 4000)]
-    field = cv2.dilate(grass, np.ones((9, 9), np.uint8))
-    sc = np.concatenate([np.zeros(0)] + [_score(G[i:i + 4000], COARSE, dist, field, 6.0)[0] for i in range(0, len(G), 4000)])
-    best = []
-    for i in np.argsort(-sc)[:1500]:
-        # keep guesses that differ from the ones already kept
-        c = _project(G[i][None], np.array([(0, -9.), (0, 9.), (16.5, -9.), (16.5, 9.)]))[0]
-        if all(np.abs(c - q).max() > 12 for q, _ in best):
-            best.append((c, G[i]))
-        if len(best) >= 60:
-            break
-    best += [(None, np.diag([s, s, 1.0]) @ g) for g in hints]
     out = []
-    for _, g in best:
-        g = _refine(g, mask, w, h)
-        if not _sized(g[None], w)[0]:
+    for faint in (False, True):          # worn paint only gets a look if nothing else worked
+        mask, grass, L = line_mask(img, boxes, skip, faint)
+        dist = cv2.distanceTransform(255 - mask, cv2.DIST_L2, 3)
+        ys, xs = np.nonzero(mask)
+        pix = np.c_[xs, ys][:: max(1, len(xs) // 4000)]
+        if len(pix) < 50:
             continue
-        a = _evidence(g, L, dist, field, boxes)
-        out.append((a * (.1 + .9 * _explained(g, pix, w, h)), g))
+        field = cv2.dilate(grass, np.ones((9, 9), np.uint8))
+        out += _by_goal(img, mask, grass, L, dist, field, boxes, pix)
+        if not faint:
+            best = _by_lines(mask, dist, field, w, h) if search else []
+            for g in best + [np.diag([s, s, 1.0]) @ g for g in hints]:
+                g = _refine(g, mask, w, h)
+                if _sized(g[None], w)[0]:
+                    out.append((_evidence(g, L, dist, field, boxes) * (.1 + .9 * _explained(g, pix, w, h)), g))
+        if out and max(q[0] for q in out) > .7:
+            break
     if not out:
         return None
     out.sort(key=lambda q: -q[0])
@@ -527,3 +564,24 @@ def find(frame, boxes=(), skip=None, hints=(), search=True) -> Found | None:
     G_full = np.diag([1 / s, 1 / s, 1.0]) @ g
     ref = _project(G_full[None], np.array([[9.0, 0.0]]))[0, 0]
     return Found(PitchMap(G_full, ref), top, top > .5 and top - rival > .08)
+
+
+def _by_lines(mask, dist, field, w, h, most=60):
+    """The best guesses from supposing what each line could be."""
+    lines = find_lines(mask)
+    if len(lines) < 4:
+        return []
+    G = np.concatenate([_guesses(lines, w, h), _three_line_guesses(lines, w, h)])
+    G = G[_sized(G, w)] if len(G) else G
+    if not len(G):
+        return []
+    sc = np.concatenate([_score(G[i:i + 4000], COARSE, dist, field, 6.0)[0] for i in range(0, len(G), 4000)])
+    best = []
+    for i in np.argsort(-sc)[:1500]:
+        # keep guesses that differ from the ones already kept
+        c = _project(G[i][None], np.array([(0, -9.), (0, 9.), (16.5, -9.), (16.5, 9.)]))[0]
+        if all(np.abs(c - q).max() > 12 for q, _ in best):
+            best.append((c, G[i]))
+        if len(best) >= most:
+            break
+    return [g for _, g in best]
