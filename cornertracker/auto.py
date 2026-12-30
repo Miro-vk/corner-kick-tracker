@@ -88,29 +88,45 @@ def steady(frames, first, moves, i, reach=12, step=3, width=autopitch.WORK):
     return np.median(stack, axis=0).astype(np.uint8)
 
 
-def map_shot(frames, first, moves, detector, tick=lambda f: None, tries=(.1, .45, .8, .28, .62)):
-    """Map several frames separately and keep the answer they agree on."""
-    n, got = len(moves), []
+def map_shot(frames, first, moves, detector, tick=lambda f: None, tries=(.1, .45, .8, .28, .62), finder=None):
+    """Map several frames separately and keep the answer they agree on.
+
+    With a trained model (finder) its hints are tried alone first, which is
+    quick. If two frames do not clearly agree, every frame gets the full search.
+    """
+    n = len(moves)
     skip = graphics(frames, first, moves)
     if skip.mean() > .12:      # no caption is this big: the camera has hardly moved
         skip[:] = False
-    for k, f in enumerate(tries):
-        tick(k / len(tries))
-        i = min(n - 1, int(f * n))
-        img = frames[first + i]
-        s = img.shape[1] / autopitch.WORK
-        r = autopitch.find(steady(frames, first, moves, i), [np.array(d.box) / s for d in detector(img)], skip)
-        if r is None:
-            continue
-        got.append((r.score, i, np.linalg.inv(moves[i]) @ np.diag([s, s, 1.0]) @ r.pitch.G))   # as seen from the shot's first frame
-        best = _agree(got, moves)
-        if len(best) >= 2 and max(q[0] for q in best) > SURE:
-            break
+    seen = {}
+    def look(i):
+        if i not in seen:
+            img = frames[first + i]
+            s = img.shape[1] / autopitch.WORK
+            view = steady(frames, first, moves, i)
+            seen[i] = s, view, [np.array(d.box) / s for d in detector(img)], finder(view) if finder else []
+        return seen[i]
+    best = []
+    for search in ((False, True) if finder else (True,)):
+        got = []
+        for k, f in enumerate(tries):
+            tick((k / len(tries) + search) / 2 if finder else k / len(tries))
+            i = min(n - 1, int(f * n))
+            s, view, boxes, hints = look(i)
+            r = autopitch.find(view, boxes, skip, hints, search) if search or hints else None
+            if r is None or not search and r.score <= SURE:
+                continue
+            got.append((r.score, i, np.linalg.inv(moves[i]) @ np.diag([s, s, 1.0]) @ r.pitch.G))   # as seen from the shot's first frame
+            best = _agree(got, moves)
+            if len(best) >= 2 and max(q[0] for q in best) > SURE:
+                score, i, G0 = max(best, key=lambda q: q[0])
+                # Quick answers must also outnumber the ones that disagree.
+                if search or 2 * len(best) > len(got):
+                    return Shot(first, _maps(moves, G0), True)
     if not got:
         raise NoPitch("The pitch lines were not clear enough to read.")
-    best = _agree(got, moves)
     score, i, G0 = max(best, key=lambda q: q[0])
-    return Shot(first, _maps(moves, G0), len(best) >= 2 and score > SURE)
+    return Shot(first, _maps(moves, G0), False)
 
 
 def _agree(got, moves):

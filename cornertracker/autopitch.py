@@ -473,8 +473,14 @@ def _refine(G, mask, w, h):
     return (G @ S + (G @ S) * r.x.reshape(3, 3)) @ np.linalg.inv(S)
 
 
-def find(frame, boxes=(), skip=None) -> Found | None:
-    """Map the pitch in one frame, or None if the markings are not clear enough."""
+def find(frame, boxes=(), skip=None, hints=(), search=True) -> Found | None:
+    """Map the pitch in one frame, or None if the markings are not clear enough.
+
+    Hints are homographies (metres to pixels) from somewhere else, such as a
+    trained model. They get no credit for that: they are refined and scored
+    against the painted lines like every other guess. With search=False only the
+    hints are tried, which takes a fraction of the time.
+    """
     s = WORK / frame.shape[1]
     img = cv2.resize(frame, None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
     h, w = img.shape[:2]
@@ -482,18 +488,16 @@ def find(frame, boxes=(), skip=None) -> Found | None:
     if skip is not None:
         skip = cv2.resize(skip.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0
     mask, grass, L = line_mask(img, boxes, skip)
-    lines = find_lines(mask)
-    if len(lines) < 4:
-        return None
-    G = np.concatenate([_guesses(lines, w, h), _three_line_guesses(lines, w, h)])
+    lines = find_lines(mask) if search else []
+    G = np.concatenate([_guesses(lines, w, h), _three_line_guesses(lines, w, h)]) if len(lines) >= 4 else np.zeros((0, 3, 3))
     G = G[_sized(G, w)] if len(G) else G
-    if not len(G):
+    if not len(G) and not len(hints):
         return None
     dist = cv2.distanceTransform(255 - mask, cv2.DIST_L2, 3)
     ys, xs = np.nonzero(mask)
     pix = np.c_[xs, ys][:: max(1, len(xs) // 4000)]
     field = cv2.dilate(grass, np.ones((9, 9), np.uint8))
-    sc = np.concatenate([_score(G[i:i + 4000], COARSE, dist, field, 6.0)[0] for i in range(0, len(G), 4000)])
+    sc = np.concatenate([np.zeros(0)] + [_score(G[i:i + 4000], COARSE, dist, field, 6.0)[0] for i in range(0, len(G), 4000)])
     best = []
     for i in np.argsort(-sc)[:1500]:
         # keep guesses that differ from the ones already kept
@@ -502,6 +506,7 @@ def find(frame, boxes=(), skip=None) -> Found | None:
             best.append((c, G[i]))
         if len(best) >= 60:
             break
+    best += [(None, np.diag([s, s, 1.0]) @ g) for g in hints]
     out = []
     for _, g in best:
         g = _refine(g, mask, w, h)

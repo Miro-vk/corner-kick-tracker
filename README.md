@@ -33,6 +33,7 @@ A screenshot works too, but gives positions and no runs.
 |---|---|---|
 | Any upload to clean frames | `clip.py` | Crops black bars, keeps every frame's true time, writes a small copy the browser can play |
 | Finding the pitch | `autopitch.py` | Neighbouring frames are laid over each other so players fade and faint lines stand out. White lines are matched to the real markings in every way that fits, and impossible cameras are thrown out. Several frames must agree |
+| A faster first guess (optional) | `pitchmodel.py` | A trained YOLO pose model finds 11 points of the box. Its guess is slid onto the painted lines and must score as well as any other |
 | Finding the ball | `ball.py` | Learns how the ball looks on its spot, then looks for one small speck moving fast along a smooth curve that starts there |
 | Putting it together | `auto.py` | Splits the clip into shots, picks the attacking team from the taker's shirt, and records what it is unsure of |
 | Pixels to metres | `pitch.py` | Homography from the markings. Hand-placed ones are checked by leaving each one out |
@@ -63,7 +64,7 @@ The runs in those clips have **not** been checked against true positions, only b
 
 **Simulated corners.** `python -m pytest -s` runs 20 trials with 12% missed detections, plus tests of each step. The simulation is kinder than real football.
 
-A clip takes 40 to 60 seconds after loading on two CPU cores with OpenVINO, and loading takes another 10 to 30.
+A clip takes 40 to 70 seconds after loading on two CPU cores with OpenVINO, and loading takes another 10 to 30.
 
 ## Training a model for the pitch lines
 
@@ -73,7 +74,19 @@ The line finder struggles with worn paint and low cameras. [`training/train_pitc
 
 To add your own footage, load a clip, get the yellow lines right, and press *Save frames for training* on the Markings tab. Up to twelve labelled frames go to `data/training/`, which git ignores.
 
-No trained model is included and the tracker does not use one yet.
+No trained model is included. To use yours, put `pitch-points.onnx` in `models/` and restart. The tracker works the same without it, only slower.
+
+What the first one did, trained on 185 public images:
+
+| | Result |
+|---|---|
+| 41 unseen goal ends, same kind of wide shots as the training images | all within 1 m, typically 0.26 m |
+| The five clips above, model alone at full size | nothing found on Man Utd, up to 17 m out on Newcastle while 98% confident |
+| The four Premier League clips, frames shrunk to look like the training images | mostly 1 to 3 m out |
+| The same, then slid onto the painted lines | within about 0.5 m on 28 of 32 frames; the other 4 were rejected or outvoted |
+| Southport | still not found |
+
+So the tracker shows the model each frame at several sizes, never trusts it alone, and goes back to the full search if two frames do not agree. On the four clips that work, it gives the same positions as before (within 0.5 m) and the pitch step takes 12 to 23 seconds instead of 25 to 42. It has not fixed non-league footage. That needs training images from grounds like Southport's.
 
 The public images are [football-field-detection](https://universe.roboflow.com/roboflow-jvuqo/football-field-detection-f07vi) by Roboflow, CC BY 4.0. Ultralytics YOLO, and by its makers' terms any model trained with it, is AGPL-3.0.
 

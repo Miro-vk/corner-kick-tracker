@@ -17,12 +17,8 @@ import cv2
 import numpy as np
 import yaml
 
-from cornertracker.pitch import MARKS
+from cornertracker.pitchmodel import METRES, POINTS   # the points a model learns
 
-# Goalposts are left out: the dataset does not label them.
-POINTS = ["box_goal_L", "box_L", "box_goal_R", "box_R", "six_goal_L", "six_L",
-          "six_goal_R", "six_R", "spot", "d_L", "d_R"]
-METRES = np.array([MARKS[p] for p in POINTS], float)
 FLIP = [POINTS.index(p[:-1] + {"L": "R", "R": "L"}.get(p[-1], p[-1])) for p in POINTS]
 
 # The dataset's own numbers (from 1) for the same points at each end. Left and

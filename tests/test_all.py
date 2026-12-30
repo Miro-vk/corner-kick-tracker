@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import app as web
-from cornertracker import auto, autopitch, ball, clip, detect, pitch, routines, track
+from cornertracker import auto, autopitch, ball, clip, detect, pitch, pitchmodel, routines, track
 from cornertracker.camera import CameraLost, CameraTracker
 from cornertracker.teams import TeamModel, shirt_colour
 from cornertracker.track import follow
@@ -191,6 +191,44 @@ def test_no_pitch_is_not_guessed():
     noise = np.random.default_rng(0).integers(0, 255, (720, 1280, 3), np.uint8)
     r = autopitch.find(cv2.GaussianBlur(noise, (9, 9), 0))
     assert r is None or r.score < auto.SURE
+
+
+class _Guess:
+    """Stands in for the trained model: points of the box, moved a bit or a lot."""
+    def __init__(self, P, noise, seed=0):
+        self.xy = truth_px(P, pitchmodel.METRES + np.random.default_rng(seed).normal(0, noise, (11, 2)))
+    def __call__(self, img):
+        s = img.shape[1] / synth.W
+        got = pitchmodel.camera(self.xy * s, img.shape[1], img.shape[0])
+        return [got[0]] if got else []
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_rough_guess_is_slid_onto_the_lines(seed):
+    P = synth.camera((9.0, -4.0), 2300)
+    img, boxes = synth.render(P, [(8, -3, "A"), (6, 2, "B")])
+    r = autopitch.find(img, [b for b, _ in boxes], None, _Guess(P, .7, seed)(img), search=False)
+    seen = np.array([q for q in GRID if (truth_px(P, q[None]) > 0).all() and (truth_px(P, q[None]) < (synth.W, synth.H)).all()])
+    assert r is not None and r.score > auto.SURE
+    assert np.linalg.norm(r.pitch.to_pitch(truth_px(P, seen)) - seen, axis=1).max() < .4
+
+
+def test_a_wrong_model_cannot_mislead_the_tracker():
+    """Its guess is of another view, so the full search must take over and get it right."""
+    P = synth.camera((9.0, -4.0), 2300)
+    img, _ = synth.render(P, [])
+    wrong = _Guess(synth.camera((10.0, -14.0), 2100), 0)
+    shot = auto.map_shot([img] * 30, 0, [np.eye(3)] * 30, lambda im: [], finder=wrong)
+    q = np.array([(5.5, 0.), (5.5, 9.16), (11., 0.)])
+    assert shot.sure and np.linalg.norm(shot.maps[0].to_pitch(truth_px(P, q)) - q, axis=1).max() < .4
+
+
+def test_a_model_that_sees_a_pitch_in_nothing_is_ignored():
+    noise = cv2.GaussianBlur(np.random.default_rng(0).integers(0, 255, (720, 1280, 3), np.uint8), (9, 9), 0)
+    try:
+        assert not auto.map_shot([noise] * 30, 0, [np.eye(3)] * 30, lambda im: [], finder=_Guess(synth.camera(), 0)).sure
+    except auto.NoPitch:
+        pass
 
 
 def _film(path, frames, fps=25):

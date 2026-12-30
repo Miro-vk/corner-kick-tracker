@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from cornertracker import auto, autopitch, clip, diagram, pitch, routines
+from cornertracker import auto, autopitch, clip, diagram, pitch, pitchmodel, routines
 from cornertracker.camera import CameraLost
 from cornertracker.detect import Detector
 from cornertracker.teams import TeamModel, shirt_colour
@@ -29,6 +29,7 @@ app = FastAPI(title="Corner kick tracker")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 _lock = threading.Lock()
 _detector: Detector | None = None
+_finder = None
 _busy = threading.Lock()   # one clip at a time
 _jobs: dict[str, dict] = {}
 
@@ -77,6 +78,14 @@ def detector() -> Detector:
         except FileNotFoundError as e:
             raise HTTPException(503, str(e))
     return _detector
+
+
+def finder():
+    """The trained pitch model, if there is one in models/. The tracker works without it."""
+    global _finder
+    if _finder is None and pitchmodel.WEIGHTS.exists():
+        _finder = pitchmodel.PointFinder()
+    return _finder
 
 
 def load() -> list[dict]:
@@ -248,7 +257,7 @@ def run_auto(c, net, body, hand, job) -> dict:
         if hand:
             shot = auto.map_by_hand(c, known["parts"], hand, body.at)
         else:
-            shot = auto.map_shot(c, *auto.longest(known["parts"]), net, lambda f: job.update(progress=.15 + .4 * f))
+            shot = auto.map_shot(c, *auto.longest(known["parts"]), net, lambda f: job.update(progress=.15 + .4 * f), finder=finder())
         job.update(doing="Looking for the ball", progress=.55)
         found = auto.find_ball(c, shot, net) if shot.sure else auto.ball.Flight()
         known.update(shot=shot, ball=found, marks=marks)
