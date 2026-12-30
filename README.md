@@ -40,7 +40,7 @@ A screenshot works too, but gives positions and no runs.
 | Pixels to metres | `pitch.py` | Homography from the markings. Hand-placed ones are checked by leaving each one out |
 | Diagram and report | `diagram.py` | SVG and printable HTML |
 | Players | `detect.py` | YOLOX on the full frame plus zoomed tiles, merged with NMS. In clips, most frames only search around known players. Anyone whose feet are off the pitch is dropped |
-| Teams | `teams.py` | K-means on grass-masked shirt colour, learned from the first four frames and then locked |
+| Teams | `teams.py` | Settled from each player's whole run: the full mix of colours in shirt and shorts, not the average, so stripes work. Frames where someone stands in the way count less |
 | Camera | `camera.py` | Optical flow and a RANSAC homography against a key frame |
 | Runs | `track.py` | A Kalman filter per player, in metres, that knows depth is less certain than width. ByteTrack-style two-pass matching, then smoothing and joining broken runs |
 | Routines | `routines.py` | Right-side corners mirrored, runs paired with the Hungarian algorithm, then hierarchical clustering |
@@ -56,12 +56,21 @@ A screenshot works too, but gives positions and no runs.
 | Hull v Liverpool, night | right | right | right | 1.53 s (1.63) | about 0.1 s early |
 | Burnley v Arsenal | right | right | right | 0.79 s (0.80) | right |
 | Darlington v Scarborough | right | right | right | 4.49 s (about 4.5) | asks |
-| Worcester City v Leiston, night | right | right | **wrong, but asks** | 7.42 s (about 7.45), asks | asks |
+| Worcester City v Leiston, night | right | right | right | 7.42 s (about 7.45), asks | asks |
 | South Shields v Darlington, night | right | right | **wrong, but asks** | 0.93 s (about 0.95) | 2.69 s, not checked |
-| Southport v Merthyr, night | right | right | right | asks: the camera pans off the ball first | asks |
+| Southport v Merthyr, night | right | right | right, but asks | asks: the camera pans off the ball first | asks |
 | Southport v Bedford, sunshine | **not found, asks** | asks | asks | asks | asks |
 
-When the last four small-ground clips were first tried, the tracker read none of them. Using the goal frame fixed three, and the older Southport night clip. The method has now been tuned on all nine, so expect it to do worse on new ones. Known weak spots are paint too faint to see, striped shirts, and players packed in front of the goal: on the small-ground clips several players get the wrong team or are missed.
+When the last four small-ground clips were first tried, the tracker read none of them. Using the goal frame fixed three, and the older Southport night clip. The method has now been tuned on all nine, so expect it to do worse on new ones. Known weak spots are paint too faint to see, players packed in front of the goal, and takers hidden behind a defender, as in the South Shields clip.
+
+**Teams.** Every tracked player in the eight clips the tracker can read was labelled by eye, 145 in all. Nine were left out because the run mixes two players or cannot be told. Of the other 136:
+
+| | Wrong team, average shirt colour | Wrong team, whole kit over the whole run |
+|---|---|---|
+| Small grounds (62) | 14 | 3 |
+| Premier League (74) | 2 | 1 |
+
+Three of the last four are goalkeepers counted as outfield players. The settings were chosen on these same clips, though a wide range of them gives nearly the same result. An all-black referee can be taken for a player in black and white hoops. Players the tracker never picks up are not counted here.
 
 The runs in those clips have **not** been checked against true positions, only by watching them back. Expect swaps and missing players in a crowded six-yard box.
 

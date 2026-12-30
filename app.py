@@ -281,10 +281,10 @@ def run_auto(c, net, body, hand, job) -> dict:
     job.update(doing="Following the players", progress=.7)
     at = lambda t: shot.maps[int(np.clip(c.at(t) - shot.first, 0, len(shot.maps) - 1))]
     part = {"update": lambda progress: job.update(progress=.7 + .3 * progress)}
-    out = run_track(c, net, at(kick), kick, contact, type("J", (), part)) if shot.sure else {"players": [], "teams": None}
+    out = run_track(c, net, at(kick), kick, contact, type("J", (), part)) if shot.sure else {"players": [], "kits": None}
     side, drop = b.side, None
     who = auto.taker(out["players"], b.spot) if b.spot and found else None
-    attacking, certain = auto.attacking(c, shot, b.spot if found else None, kick, net, out.pop("teams"), out["players"])
+    attacking, certain = auto.attacking(c, shot, b.spot if found else None, kick, net, out.pop("kits"), out["players"])
     if who is not None:
         out["players"][who]["taker"] = True
         if certain:
@@ -360,7 +360,7 @@ def run_track(c, net, m, kick, contact, job) -> dict:
         out.append({"x": p[0, 1], "y": p[0, 2], "team": k.team,
                     "end": {"x": p[-1, 1], "y": p[-1, 2]}, "path": p.round(2).tolist(),
                     "partial": bool(p[0, 0] > .3 or p[-1, 0] < length - .4)})
-    return {"players": out, "teams": tr.teams, "maps": [{"t": t, "G": (q.G / q.G[2, 2]).tolist()} for t, q in maps]}
+    return {"players": out, "kits": tr.kits, "maps": [{"t": t, "G": (q.G / q.G[2, 2]).tolist()} for t, q in maps]}
 
 
 @app.post("/api/diagram")

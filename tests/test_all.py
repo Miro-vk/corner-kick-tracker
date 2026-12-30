@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import app as web
-from cornertracker import auto, autopitch, ball, clip, detect, pitch, pitchmodel, routines, track
+from cornertracker import auto, autopitch, ball, clip, detect, pitch, pitchmodel, routines, teams, track
 from cornertracker.camera import CameraLost, CameraTracker
 from cornertracker.teams import TeamModel, shirt_colour
 from cornertracker.track import follow
@@ -310,13 +310,50 @@ def test_the_ball_is_picked_out_of_the_specks(seed):
     assert ball._joins(path, times, 12 / 30, np.array([300, 400.])) < 6
 
 
-def test_boards_behind_the_taker_do_not_vote():
-    grey, red = (90, 90, 90), (40, 40, 200)
-    img = np.full((200, 200, 3), grey, np.uint8)
-    img[60:140, 80:110] = red
-    centres = np.array([cv2.cvtColor(np.uint8([[c]]), cv2.COLOR_BGR2LAB)[0, 0] * (.6, 1, 1) for c in (grey, red)])
-    inside, beside = auto._shares(img, (75, 50, 115, 170), centres)
-    assert (inside - beside).argmax() == 1
+def _person(kit, rng, front=None):
+    """A player on grass, 40 x 100 px. front is a second kit covering the right half."""
+    img = np.full((120, 80, 3), (60, 130, 70), np.uint8)
+    def wear(k, x0, x1):
+        shirt, stripe, shorts = k
+        for x in range(x0, x1):
+            img[20:62, x] = stripe if stripe and (x // 5) % 2 else shirt
+        img[62:82, x0:x1] = shorts
+    wear(kit, 22, 58)
+    if front:
+        wear(front, 42, 78)
+    img = np.clip(img + rng.normal(0, 12, img.shape) + rng.normal(0, 12), 0, 255).astype(np.uint8)
+    return cv2.GaussianBlur(img, (5, 5), 0)
+
+
+KITS = {"stripes": ((150, 60, 30), (235, 235, 235), (150, 60, 30)), "pink": ((110, 50, 230), None, (110, 50, 230)),
+        "hoops": ((25, 25, 25), (235, 235, 235), (25, 25, 25)), "maroon": ((45, 30, 130), None, (235, 235, 235))}
+REFEREE = ((20, 20, 20), None, (20, 20, 20))
+
+
+@pytest.mark.parametrize("one,two", [("stripes", "pink"), ("hoops", "maroon"), ("stripes", "maroon")])
+def test_striped_kits_are_told_apart(one, two):
+    rng = np.random.default_rng(1)
+    who = [one] * 7 + [two] * 8 + ["referee"]
+    runs = []
+    for k in who:
+        kit = KITS.get(k, REFEREE)
+        r = [teams.look(_person(kit, rng), (20, 15, 60, 115)) for _ in range(5)]
+        # every player is also crossed by an opponent for a while
+        other = KITS[two if k == one else one]
+        r += [teams.look(_person(kit, rng, other), (20, 15, 60, 115), [(40, 17, 80, 119)]) for _ in range(6)]
+        runs.append(r)
+    kits, names = teams.Kits.sort(runs)
+    assert len(set(names[:7])) == 1 and len(set(names[7:15])) == 1 and names[0] != names[7]
+    assert "other" not in names[:15]
+    if one != "hoops":           # known weakness: half of black and white hoops is a referee's black
+        assert names[15] == "other"
+    assert kits.judge([teams.look(_person(KITS[two], rng), (20, 15, 60, 115))] * 3)[0] == names[7]
+
+
+def test_too_few_players_to_name_teams():
+    rng = np.random.default_rng(0)
+    runs = [[teams.look(_person(KITS["pink"], rng), (20, 15, 60, 115))]] * 3
+    assert teams.Kits.sort(runs) == (None, ["other"] * 3)
 
 
 # --- web app ----------------------------------------------------------------

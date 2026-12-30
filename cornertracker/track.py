@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from .teams import Kits, TeamModel, look, shirt_colour
+
 MAX_SPEED = 9.5  # m/s
 ACCEL = 5.0      # m/s^2, how sharply players change speed
 GATE = 13.8      # chi-square, 2 degrees of freedom, 99.9%
@@ -29,6 +31,8 @@ class Track:
     box: tuple | None = None
     s: np.ndarray = None                # x, y, vx, vy
     P: np.ndarray = None
+    looks: list = field(default_factory=list)
+    side: str | None = None             # settled from the whole run
 
     def __post_init__(self):
         if self.s is None:
@@ -37,6 +41,8 @@ class Track:
 
     @property
     def team(self) -> str:
+        if self.side:
+            return self.side
         return max(self.votes, key=self.votes.get) if self.votes else "other"
 
     def predict(self, t):
@@ -47,13 +53,15 @@ class Track:
             s[2:] *= MAX_SPEED / speed
         return s, F @ self.P @ F.T + Q
 
-    def add(self, t, z, R, team, box=None):
+    def add(self, t, z, R, team, box=None, look=None):
         s, P = self.predict(t)
         K = P[:, :2] @ np.linalg.inv(P[:2, :2] + R)
         self.s, self.P = s + K @ (z - s[:2]), P - K @ P[:2]
         self.t.append(t); self.z.append(z); self.R.append(R)
         self.votes[team] = self.votes.get(team, 0) + 1
         self.box = box
+        if look is not None:
+            self.looks.append(look)
 
     def path(self) -> np.ndarray:
         """Best estimate at each sighting, one row (t, x, y).
@@ -96,23 +104,24 @@ class Tracker:
         self.high, self.patience = high, patience
         self.live: list[Track] = []
         self.done: list[Track] = []
+        self.kits = None                    # both teams' kits, known once runs() is called
 
-    def update(self, t, xy, teams, scores, cov=None, boxes=None):
+    def update(self, t, xy, teams, scores, cov=None, boxes=None, looks=None):
         xy, scores = np.asarray(xy, float).reshape(-1, 2), np.asarray(scores, float)
         cov = np.tile(np.eye(2) * .04, (len(xy), 1, 1)) if cov is None else np.asarray(cov)
         cov = cov + np.eye(2) * .15**2  # feet are never exactly under the player
-        obs = [(xy[i], cov[i], teams[i], boxes[i] if boxes is not None else None) for i in range(len(xy))]
+        obs = [(xy[i], cov[i], teams[i], boxes[i] if boxes is not None else None, looks[i] if looks else None) for i in range(len(xy))]
         self.done += [k for k in self.live if t - k.t[-1] > self.patience]
         self.live = [k for k in self.live if t - k.t[-1] <= self.patience]
         left = self._match(t, self.live, [i for i in range(len(obs)) if scores[i] >= self.high], obs)
         rest = [k for k in self.live if k.t[-1] < t]
         self._match(t, rest, [i for i in range(len(obs)) if scores[i] < self.high], obs)
         for i in left:
-            z, R, team, box = obs[i]
+            z, R, team, box, look = obs[i]
             # A second box on a player who already has one is not a new player.
             if any(k.t[-1] == t and np.linalg.norm(k.z[-1] - z) < .6 for k in self.live):
                 continue
-            self.live.append(Track(len(self.live) + len(self.done), [t], [z], [R], {team: 1}, box))
+            self.live.append(Track(len(self.live) + len(self.done), [t], [z], [R], {team: 1}, box, looks=[look] if look else []))
 
     def _match(self, t, tracks, idx, obs):
         if not tracks or not idx:
@@ -122,7 +131,7 @@ class Tracker:
             s, P = k.predict(t)
             reach = 1.0 + MAX_SPEED * (t - k.t[-1])
             for b, i in enumerate(idx):
-                z, R, team, box = obs[i]
+                z, R, team, box, look = obs[i]
                 d, S = z - s[:2], P[:2, :2] + R
                 m = d @ np.linalg.solve(S, d)
                 if m > GATE or np.linalg.norm(z - k.z[-1]) > reach + 2 * np.sqrt(np.trace(R)):
@@ -137,14 +146,19 @@ class Tracker:
         used = set()
         for a, b in zip(*linear_sum_assignment(np.where(cost < NEVER, cost - 100, 0))):
             if cost[a, b] < NEVER:
-                z, R, team, box = obs[idx[b]]
-                tracks[a].add(t, z, R, team, box)
+                z, R, team, box, look = obs[idx[b]]
+                tracks[a].add(t, z, R, team, box, look)
                 used.add(idx[b])
         return [i for i in idx if i not in used]
 
     def runs(self, min_seconds=.6) -> list[Track]:
         ks = stitch(self.done + self.live)
-        return [k for k in ks if k.t[-1] - k.t[0] >= min_seconds and len(k.t) >= 4]
+        ks = [k for k in ks if k.t[-1] - k.t[0] >= min_seconds and len(k.t) >= 4]
+        if any(k.looks for k in ks):
+            self.kits, names = Kits.sort([k.looks for k in ks])
+            for k, name in zip(ks, names):
+                k.side = name if self.kits else None
+        return ks
 
 
 def stitch(tracks, max_gap=1.6):
@@ -167,6 +181,7 @@ def stitch(tracks, max_gap=1.6):
         _, a, b = best
         for v, n in b.votes.items():
             a.votes[v] = a.votes.get(v, 0) + n
+        a.looks = a.looks + b.looks
         a.t, a.z, a.R, a.s, a.P, a.box = a.t + b.t, a.z + b.z, a.R + b.R, b.s, b.P, b.box
         tracks = [k for k in tracks if k is not b]
 
@@ -180,7 +195,6 @@ def follow(frames, pitch, detector, full_every=6, progress=None):
     Returns the tracks and the pitch map at each time.
     """
     from .camera import CameraTracker
-    from .teams import TeamModel, shirt_colour
     cam = model = None
     tr, maps, seen = Tracker(), [], []
     for n, (t, img) in enumerate(frames):
@@ -202,11 +216,11 @@ def follow(frames, pitch, detector, full_every=6, progress=None):
         teams = [model.assign(c) if model else "other" for c in cols]
         feet = [d.foot for d in dets]
         tr.update(t, pitch.to_pitch(feet) if dets else [], teams, [d.score for d in dets],
-                  pitch.spread(feet) if dets else None, last)
+                  pitch.spread(feet) if dets else None, last,
+                  [look(img, b, last) for b in last])
         maps.append((t, pitch))
         if progress:
             progress(t)
-    tr.teams = model
     return tr, maps
 
 

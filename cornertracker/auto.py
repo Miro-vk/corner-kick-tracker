@@ -9,6 +9,7 @@ import numpy as np
 from . import autopitch, ball
 from .camera import CameraLost, CameraTracker
 from .pitch import PitchMap
+from .teams import look
 
 SURE = .7      # single-frame mappings below this were sometimes wrong in testing
 MOST, WORN = 4, .6   # with worn paint, this many frames of five must agree, one of them this clear
@@ -184,30 +185,14 @@ def taker(players, spot, reach=3.5):
     return int(np.argmin(d)) if d and min(d) < reach else None
 
 
-def _shares(img, box, centres):
-    """How much of a player's top, and of the strip beside it, is each team's colour."""
-    x1, y1, x2, y2 = box
-    w, h = x2 - x1, y2 - y1
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32) * (.6, 1, 1)
-    near = np.stack([np.linalg.norm(lab - c, axis=2) for c in centres])
-    reach = min(26, .5 * np.linalg.norm(centres[0] - centres[1]))
-    hit = (near < reach) & (near == near.min(0))
-    rows = slice(int(max(0, y1 + .12 * h)), int(y1 + .5 * h) + 1)
-    def share(a, b):
-        part = hit[:, rows, int(max(0, a)):int(max(0, b)) + 1]
-        return part.mean((1, 2)) if part.size else np.zeros(2)
-    out = [share(x1 - .7 * w, x1 - .15 * w), share(x2 + .15 * w, x2 + .7 * w)]
-    return share(x1 + .1 * w, x2 - .1 * w), np.mean(out, axis=0)
-
-
-def attacking(clip, shot, spot, kick, detector, teams, players):
+def attacking(clip, shot, spot, kick, detector, kits, players):
     """Which team is taking it, and whether that is certain.
 
-    The taker's shirt decides. They stand far from the rest, often in different
-    light, so it is enough that the shirt is clearly nearer one team than the other.
+    The taker's kit decides. They stand far from the rest, often in different
+    light, so it is enough that they are clearly more like one team than the other.
     """
-    votes = {"A": 0.0, "B": 0.0}
-    if teams is not None and spot is not None:
+    seen = []
+    if kits is not None and spot is not None:
         for t in np.arange(kick - .5, kick + .55, .15):
             i = clip.at(t)
             j = i - shot.first
@@ -221,27 +206,23 @@ def attacking(clip, shot, spot, kick, detector, teams, players):
             crop = img[y0:int(np.clip(c[1] + r, 0, h)), x0:int(np.clip(c[0] + r, 0, w))]
             if min(crop.shape[:2]) < 40:
                 continue
-            best = np.zeros(2)       # one say per frame, from the clearest box
-            for d in detector(crop):
-                foot = m.to_pitch([(d.foot[0] + x0, d.foot[1] + y0)])[0]
-                if d.score < .3 or np.hypot(*(foot - spot)) > 3.5:
-                    continue
-                inside, beside = _shares(crop, d.box, teams.centres)
-                # Boards and crowd behind them can match a shirt too, so only
-                # count what the player adds to the background.
-                gain = inside - beside
-                if gain.max() > max(.08, best.max()):
-                    best = gain
-            if best.max() > 0:
-                votes["AB"[int(best.argmax())]] += float(best.max() - max(best.min(), 0))
-    a, b = votes["A"], votes["B"]
-    if max(a, b) > .3 and max(a, b) > 2 * min(a, b):
-        return ("A" if a > b else "B"), True
+            near = [(float(np.hypot(*(m.to_pitch([(d.foot[0] + x0, d.foot[1] + y0)])[0] - spot))), d.box)
+                    for d in detector(crop) if d.score > .3]
+            near = [q for q in near if q[0] < 3.5]
+            if near:             # one sighting per frame, of whoever is nearest the ball
+                seen.append(look(crop, min(near)[1], [b for _, b in near]))
+    one = [t for t, _ in (kits.judge([k]) for k in seen) if t]   # frames where a kit could be made out
+    if len(one) >= 3:
+        team, gap = kits.judge(seen)
+        if team and (gap > .15 or gap > .05 and one.count(team) >= max(5, .8 * len(one))):
+            return team, True
+    else:                        # a glimpse may be a defender or someone in the crowd
+        team = None
     # Otherwise guess: defenders tend to stand nearer their own goal.
     x = {k: [p["x"] for p in players if p["team"] == k and p["x"] < 18 and not p.get("taker")] for k in "AB"}
     if min(map(len, x.values())) < 2:
-        return None, False
-    return max("AB", key=lambda k: np.median(x[k])), False
+        return team, False
+    return team or max("AB", key=lambda k: np.median(x[k])), False
 
 
 def touched(players, pitch, end):
