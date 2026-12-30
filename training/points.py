@@ -158,11 +158,14 @@ def convert(src, dst, aspect=16 / 9, tol=.012, seed=0) -> dict:
         for e in ends:
             if redo:
                 e.seen[_ARC] = False
-            if not e.seen.any():
+            if e.seen.sum() < 4:
+                # A corner of the box peeking in cannot be mapped. Leaving it
+                # unlabelled teaches the model to stay quiet about it.
+                report["ends barely in view, ignored"] += bool(e.seen.any())
                 continue
             r = fit(e.xy, e.seen, tol * w)
             if r is None or len(r[1]) < .75 * e.seen.sum():
-                bad = True      # too few points, or labels that contradict each other
+                bad = True      # labels that contradict each other
                 break
             G, kept = r
             e.seen = np.isin(np.arange(len(POINTS)), kept)

@@ -116,3 +116,15 @@ def test_rough_copies_keep_their_labels(tmp_path):
     train = tmp_path / "out" / "train"
     assert n and {f.stem for f in (train / "images").iterdir()} == {f.stem for f in (train / "labels").iterdir()}
     assert len(list((tmp_path / "out/test/images").iterdir())) == before
+
+
+def test_a_sliver_of_the_other_end_does_not_cost_the_image(tmp_path):
+    fake_dataset(tmp_path / "in")
+    for f in (tmp_path / "in").rglob("labels/*.txt"):
+        v = f.read_text().split()
+        k = np.array(v[5:], float).reshape(32, 3)
+        other = 17 if k[:13, 2].sum() else 0        # one point of the end that is not in view
+        k[other] = (.98, .5, 2)
+        f.write_text(" ".join(v[:5] + [str(x) for x in k.ravel()]))
+    r = points.convert(tmp_path / "in", tmp_path / "out")
+    assert r["goal ends"] == 24 and r["ends barely in view, ignored"] == 24 and not r.get("dropped")
