@@ -63,7 +63,7 @@ A screenshot works too, but gives positions and no runs.
 
 When the last four small-ground clips were first tried, the tracker read none of them. Using the goal frame fixed three, and the older Southport night clip. The method has now been tuned on all nine, so expect it to do worse on new ones. Known weak spots are paint too faint to see, players packed in front of the goal, and takers hidden behind a defender, as in the South Shields clip.
 
-**Teams.** Every tracked player in the eight clips the tracker can read was labelled by eye, 145 in all. Nine were left out because the run mixes two players or cannot be told. Of the other 136:
+**Teams.** Every tracked player in the eight clips the tracker can read was labelled by eye, 143 in all. Seven were left out because the run mixes two players or cannot be told. Of the other 136:
 
 | | Wrong team, average shirt colour | Wrong team, whole kit over the whole run |
 |---|---|---|
