@@ -90,7 +90,7 @@ What the first one did, trained on 185 public images:
 | The four Premier League clips, frames shrunk to look like the training images | mostly 1 to 3 m out |
 | The same, then slid onto the painted lines | within about 0.5 m on 28 of 32 frames; the other 4 were rejected or outvoted |
 
-So the tracker shows the model each frame at several sizes and never trusts it alone. The goal frame now does most of this job without a model: with the model removed, the Worcester, Southport night and Newcastle clips give the same results.
+So the tracker shows the model each frame at several sizes and never trusts it alone. The goal frame now does most of this job without a model: with the model removed, the eight clips it can read give the same sides, teams and flags, and kick and first touch times within 0.1 s. Newcastle takes 100 seconds instead of about 40.
 
 The public images are [football-field-detection](https://universe.roboflow.com/roboflow-jvuqo/football-field-detection-f07vi) by Roboflow, CC BY 4.0. Ultralytics YOLO, and by its makers' terms any model trained with it, is AGPL-3.0.
 
