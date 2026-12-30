@@ -65,6 +65,18 @@ The runs in those clips have **not** been checked against true positions, only b
 
 A clip takes 40 to 60 seconds after loading on two CPU cores with OpenVINO, and loading takes another 10 to 30.
 
+## Training a model for the pitch lines
+
+The line finder struggles with worn paint and low cameras. [`training/train_pitch_points.ipynb`](training/train_pitch_points.ipynb) trains a YOLO pose model to find the markings instead, and scores both in metres on the same unseen matches. It runs in Google Colab on a free GPU and needs a free Roboflow account.
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Miro-vk/corner-kick-tracker/blob/main/training/train_pitch_points.ipynb)
+
+To add your own footage, load a clip, get the yellow lines right, and press *Save frames for training* on the Markings tab. Up to twelve labelled frames go to `data/training/`, which git ignores.
+
+No trained model is included and the tracker does not use one yet.
+
+The public images are [football-field-detection](https://universe.roboflow.com/roboflow-jvuqo/football-field-detection-f07vi) by Roboflow, CC BY 4.0. Ultralytics YOLO, and by its makers' terms any model trained with it, is AGPL-3.0.
+
 ## Limits
 
 - A ball in the air cannot be placed on the ground from one camera, so the delivery is put at the feet of whoever it reached.

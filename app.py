@@ -298,6 +298,37 @@ def run_auto(c, net, body, hand, job) -> dict:
             "ball": [[t - kick, u, v] for t, u, v in b.seen] if b.seen and found else []}
 
 
+class TrainingIn(BaseModel):
+    vid: str
+
+
+@app.post("/api/training")
+def training(body: TrainingIn):
+    """Save frames of this clip with the markings labelled, for training/."""
+    known = _auto.get(body.vid)
+    if not known or "shot" not in known or not known["shot"].sure:
+        raise HTTPException(400, "Match the pitch lines first, so there is something to save.")
+    from training.points import METRES, End, write_label
+    c, shot = video(body.vid), known["shot"]
+    out = DATA / "training"
+    (out / "images").mkdir(parents=True, exist_ok=True)
+    (out / "labels").mkdir(exist_ok=True)
+    n, saved = len(shot.maps), 0
+    # Frames next to each other teach nothing new, so take a dozen spread out.
+    for k in np.unique(np.linspace(0, n - 1, min(12, max(2, int(n / c.fps / .3)))).astype(int)):
+        img = c[shot.first + k]
+        h, w = img.shape[:2]
+        xy = shot.maps[k].to_image(METRES)
+        seen = np.isfinite(xy).all(1) & (xy > 0).all(1) & (xy < (w, h)).all(1)
+        if seen.sum() < 4:
+            continue
+        name = f"{body.vid[:8]}_{k:04d}"
+        cv2.imwrite(str(out / "images" / f"{name}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        write_label(out / "labels" / f"{name}.txt", [End(np.nan_to_num(xy), seen)], w, h)
+        saved += 1
+    return {"saved": saved, "clip": body.vid[:8]}
+
+
 @app.get("/api/job/{jid}")
 def job(jid: str):
     if jid not in _jobs:

@@ -6,6 +6,7 @@ scipy>=1.11
 opencv-python-headless>=4.9
 onnxruntime>=1.18
 openvino>=2024.4  # optional, several times faster on Intel CPUs
+pyyaml>=6
 # tests
 pytest>=8
 httpx>=0.27

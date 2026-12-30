@@ -288,6 +288,7 @@ let fitNo = 0;
 async function refit() {
   const n = ++fitNo, count = Object.keys(clicks).length; choose(cur); maps = [];
   $("#redo").hidden = !clip || count < 4;
+  $("#teach").hidden = !clip || !auto;
   if (!count && auto) { fit = auto.fit; maps = auto.maps; $("#acc").textContent = "Found automatically. The yellow lines should sit on the real ones."; steps(); draw(); return; }
   if (count < 4) { fit = null; $("#acc").textContent = `${count} of 4 placed`; steps(); draw(); return; }
   try {
@@ -411,6 +412,10 @@ async function run(more = {}) {
 }
 $("#redo").onclick = () => run({clicks, at: kick, ...(kickSet ? {kick} : {})});
 $("#track").onclick = () => run({kick, contact});
+$("#teach").onclick = () => work($("#teach"), "Saving frames.", async () => {
+  const r = await (await post("/api/training", {vid: clip.id})).json();
+  say(r.saved ? `Saved ${r.saved} labelled frames as clip ${r.clip} in data/training.` : "None of these frames show enough of the box to be useful.", !r.saved);
+});
 
 /* ---------- the selected player ---------- */
 $$("[data-t]").forEach(b => b.onclick = () => { if (players[sel]) { players[sel].team = b.dataset.t; pick(sel); steps(); } });
