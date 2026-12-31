@@ -13,7 +13,7 @@ python -m cornertracker.detect    # downloads the detection model once, 36 MB
 python app.py                     # then open http://127.0.0.1:8000
 ```
 
-**Load a clip** and wait. Then press play to watch the footage and the board together. The *Result* tab lists the attackers with 2.5 m or more to the nearest defender at the first touch.
+**Load a clip** and wait. Then press play to watch the footage and the board together. The *Result* tab charts how far each attacker in the box was from the nearest defender at the first touch, with a line at 2.5 m. On the board, everyone past that line gets a circle drawn to scale with no defender inside it. Any number that rests on something the tracker was unsure of is tagged *to check*.
 
 Clips work best when they are one continuous shot from the main camera, start a second or two before the kick, and show the penalty box lines. Phone screen recordings are fine: black bars, title cards, cuts and other footage around the corner are dealt with. Only the first 20 seconds are used.
 
@@ -23,7 +23,7 @@ If something is wrong, the other tabs are for fixing it:
 - **Players.** Change a team, add or remove someone, name them.
 - **Runs.** Drag from a player to where they ended up.
 - **Delivery.** Click where the ball was first touched.
-- **Kick is here / First contact is here** under the footage move those moments and follow the players again.
+- **Kick is here / First touch is here** under the footage move those moments and follow the players again.
 
 A screenshot works too, but gives positions and no runs.
 

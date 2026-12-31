@@ -10,31 +10,29 @@
 <body>
 <header>
   <h1>Corner kick tracker</h1>
-  <label class="btn strong" for="file">Load a clip or screenshot</label>
   <input type="file" id="file" accept="image/*,video/*" class="sr">
+  <label class="btn load" for="file">Load a clip or screenshot</label>
 </header>
 
-<nav aria-label="Result and corrections">
-  <ol id="steps">
-    <li><button data-m="free">Result</button></li>
-    <li><button data-m="mark">Markings</button></li>
-    <li><button data-m="player">Players</button></li>
-    <li><button data-m="run">Runs</button></li>
-    <li><button data-m="ball">Delivery</button></li>
-  </ol>
-  <p id="msg" role="status">Load a clip of a corner to begin.</p>
-</nav>
+<section id="match" aria-label="Summary">
+  <div class="title">
+    <h2 id="name">No corner loaded</h2>
+    <p id="msg" role="status">Load a clip of a corner to begin.</p>
+  </div>
+  <dl id="stats" hidden></dl>
+</section>
 
 <main>
   <div class="views">
     <section class="view" aria-label="Footage">
       <canvas id="cv" width="1280" height="720" tabindex="0" aria-label="Footage. Use the pitch board to edit with the keyboard."></canvas>
       <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit">Fit</button></div>
-      <label class="drop" id="drop" for="file"><b id="dt">Load a clip of a corner</b><span id="dx">One continuous shot from the main camera, starting a second or two before the kick. A screen recording is fine. Everything stays on the machine running this app.</span></label>
-      <div class="wait" id="wait" hidden><b id="wt">Loading the clip</b><div id="bar"><div></div></div><span>This takes about a minute.</span></div>
+      <label class="drop" id="drop" for="file"><b id="dt">Load a clip of a corner</b><span id="dx">One continuous shot from the main camera, starting a second or two before the kick. A screen recording is fine. Everything stays on the machine running this app.</span><i class="btn">Choose a file</i></label>
+      <div class="wait" id="wait" hidden><b id="wt">Loading the clip</b><div id="bar"><div></div></div><span>This can take a couple of minutes.</span></div>
     </section>
     <section class="view board" aria-label="Pitch board">
       <svg id="bd" viewBox="-31 -4.6 62 34.9" role="group" aria-label="Pitch from above"></svg>
+      <p id="key" hidden></p>
     </section>
   </div>
 
@@ -42,22 +40,34 @@
     <button id="play" class="round" aria-label="Play the replay"><svg viewBox="0 0 20 20" aria-hidden="true"><path id="pic" d="M6 4l10 6-10 6z"/></svg></button>
     <div class="track">
       <input type="range" id="t" min="0" max="2" step="0.01" value="0" aria-label="Time">
-      <div id="flags" aria-hidden="true"></div>
+      <div id="span" aria-hidden="true"></div>
+      <div id="flags"></div>
     </div>
     <output id="tv" for="t">0.00 s</output>
     <span id="clipbtns" hidden><button id="back" aria-label="Back one frame">−1</button><button id="fwd" aria-label="Forward one frame">+1</button>
-      <button id="setkick">Kick is here</button><button id="setcon">First contact is here</button></span>
+      <button id="setkick">Kick is here</button><button id="setcon">First touch is here</button></span>
     <label for="speed" class="sr">Speed</label>
     <select id="speed"><option value="0.25">¼ speed</option><option value="0.5" selected>½ speed</option><option value="1">Full speed</option></select>
   </div>
 
+  <nav aria-label="Result and corrections">
+  <ol id="steps">
+    <li><button data-m="free">Result</button></li>
+    <li><button data-m="mark">Markings</button></li>
+    <li><button data-m="player">Players</button></li>
+    <li><button data-m="run">Runs</button></li>
+    <li><button data-m="ball">Delivery</button></li>
+  </ol>
+  </nav>
+
   <div class="under">
     <section id="tool" aria-label="Tools for this step">
       <div data-p="free">
-        <h2>Who got free</h2>
-        <p id="sum">Load a clip and the kick, the first touch, both teams and every run are worked out for you.</p>
+        <h2>Space at the first touch</h2>
         <div id="ask" hidden><h3>Please check</h3><ul id="asks"></ul></div>
+        <p id="sum">Load a clip and the kick, the first touch, both teams and every run are worked out for you.</p>
         <ul id="gaps"></ul>
+        <p id="gapnote" hidden>Distance to the nearest defender. The marked line is 2.5 m: positions can be half a metre out, so anything shorter is not called free.</p>
       </div>
       <div data-p="mark" hidden>
         <h2>Match the pitch to the picture</h2>
@@ -89,7 +99,7 @@
     </section>
 
     <section id="info" aria-label="This corner">
-      <h2>This corner</h2>
+      <h2>Corner details</h2>
       <div class="grid">
         <label>Team <input type="text" id="team" list="teams" placeholder="Who is taking it"><datalist id="teams"></datalist></label>
         <label>Attacking in <select id="att"><option value="A">Team A shirts</option><option value="B">Team B shirts</option></select></label>

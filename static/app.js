@@ -1,7 +1,7 @@
 "use strict";
 const $ = q => document.querySelector(q), $$ = q => [...document.querySelectorAll(q)];
 const cv = $("#cv"), g = cv.getContext("2d"), bd = $("#bd"), vEl = $("#v");
-const COL = {A: "#f26b21", B: "#1f4fd8", other: "#93a49d"};
+const COL = {A: "#f26b21", B: "#1f4fd8", other: "#7b8794"};
 const NAMES = {box_goal: "penalty box at the goal line", box: "penalty box corner", six_goal: "six-yard box at the goal line",
   six: "six-yard box corner", post: "goalpost base", d: "where the D meets the box"};
 const nm = k => k === "spot" ? "penalty spot" : `${k.endsWith("L") ? "left" : "right"} ${NAMES[k.slice(0, -2)]}`;
@@ -12,6 +12,7 @@ let mode = "free", cur = "box_L", clicks = {}, fit = null, maps = [];
 let players = [], sel = -1, ball = null, detected = [], openId = "";
 let auto = null, seen = [], unsure = [], kickSet = false;      // auto: the mapping found without help. seen: the ball in the footage
 let kick = 0, contact = 2, now = 0, playing = false, busy = false;
+let hot = null;                                             // the player whose row in the space chart is pointed at
 let view = {x: 0, y: 0, s: 1}, drag = null, shown = null;   // shown: server frame when the browser can't play the clip
 
 /* ---------- small helpers ---------- */
@@ -98,7 +99,7 @@ function stroke(G, pts, c, w) {
   g.strokeStyle = c; g.lineWidth = w; g.stroke();
 }
 function drawFrame() {
-  g.fillStyle = "#0f3325"; g.fillRect(0, 0, cv.width, cv.height);
+  g.fillStyle = "#0d1726"; g.fillRect(0, 0, cv.width, cv.height);
   const im = source(); if (!im) return;
   const [w, h] = size(); g.drawImage(im, ...scr([0, 0]), w * view.s, h * view.s);
   const G = Gnow(); 
@@ -127,43 +128,42 @@ const poly = pts => pts.map(p => `${p[1].toFixed(2)},${p[0].toFixed(2)}`).join("
 function drawBoard() {
   const keep = document.activeElement?.closest?.("#bd g[tabindex]")?.dataset.id;
   const out = [], s = Math.max(0, tau());
-  for (let i = 0; i < 6; i += 2) out.push(el("rect", {x: -34, y: i * 5.5, width: 68, height: 5.5, fill: "#fff", "fill-opacity": .045}));
   for (const l of lines) out.push(el("polyline", {class: "ln", points: poly(l)}));
-  out.push(el("rect", {class: "ln", x: -3.66, y: -2.2, width: 7.32, height: 2.2}), el("circle", {cx: 0, cy: 11, r: .22, fill: "#e6f3ec"}));
+  out.push(el("rect", {class: "ln", x: -3.66, y: -2.2, width: 7.32, height: 2.2}), el("circle", {cx: 0, cy: 11, r: .22, fill: "#8b98a8"}));
   if (mode === "mark") {
     for (const k in marks) {
       const [x, y] = marks[k], on = k === cur, set = k in clicks;
       out.push(el("g", {tabindex: 0, role: "button", "data-id": "m:" + k, "aria-label": nm(k) + (set ? ", placed" : ""), "aria-pressed": on},
         [el("circle", {class: "hit", cx: y, cy: x, r: 1.7}), el("circle", {class: "ring", cx: y, cy: x, r: 1.35}),
-         el("circle", {cx: y, cy: x, r: on ? 1 : .75, fill: set ? "#f26b21" : "#2c7a57", stroke: on ? "#ffd23f" : "#fff", "stroke-width": on ? .35 : .2})]));
+         el("circle", {cx: y, cy: x, r: on ? 1 : .75, fill: set ? "#f26b21" : "#fff", stroke: on ? "#101b2d" : set ? "#fff" : "#7b8794", "stroke-width": on ? .35 : .2})]));
     }
   } else {
+    const free = mode === "free" && players.length && s > length() - .05 ? gaps().filter(q => q.d >= FREE) : [];
+    for (const {a, b, d} of free) {                          // drawn to scale: no defender stands inside the circle
+      out.push(el("circle", {class: "room", cx: a.y, cy: a.x, r: d, fill: COL[a.p.team], stroke: COL[a.p.team]}));
+      out.push(el("line", {class: "gap", x1: a.y, y1: a.x, x2: b.y, y2: b.x}));
+    }
     const b = ballAt(s);
     if (b) {
       const y0 = $("#side").value === "L" ? -34 : 34, end = s > 0 ? b : ball;
-      out.push(el("line", {x1: y0, y1: 0, x2: end.y, y2: end.x, stroke: "#fff", "stroke-width": .22, "stroke-dasharray": ".8 .6"}));
-      if (s > 0) out.push(el("circle", {cx: b.y, cy: b.x, r: .55 + .5 * Math.sin(Math.PI * b.k), fill: "#fff", stroke: "#14251f", "stroke-width": .14}));
-      else out.push(el("path", {d: `M${ball.y - .6} ${ball.x - .6}l1.2 1.2m0 -1.2l-1.2 1.2`, stroke: "#fff", "stroke-width": .3}));
+      out.push(el("line", {x1: y0, y1: 0, x2: end.y, y2: end.x, stroke: "#101b2d", "stroke-width": .18, "stroke-dasharray": ".8 .6"}));
+      if (s > 0) out.push(el("circle", {cx: b.y, cy: b.x, r: .55 + .5 * Math.sin(Math.PI * b.k), fill: "#fff", stroke: "#101b2d", "stroke-width": .2}));
+      else out.push(el("path", {d: `M${ball.y - .6} ${ball.x - .6}l1.2 1.2m0 -1.2l-1.2 1.2`, stroke: "#101b2d", "stroke-width": .3}));
     }
     players.forEach(p => {
       const t = trail(p, s > 0 ? s : length());
-      if (t.length > 1) out.push(el("polyline", {points: poly(t), fill: "none", stroke: p.team === "other" ? "#cfdad5" : COL[p.team], "stroke-width": .42, "stroke-opacity": s > 0 ? .9 : .75, "stroke-linecap": "round", "stroke-linejoin": "round"}));
-      if (s <= 0 && t.length > 1) { const e = t[t.length - 1]; out.push(el("circle", {cx: e[1], cy: e[0], r: .42, fill: p.team === "other" ? "#cfdad5" : COL[p.team]})); }
+      if (t.length > 1) out.push(el("polyline", {points: poly(t), fill: "none", stroke: COL[p.team], "stroke-width": .42, "stroke-opacity": s > 0 ? .9 : .75, "stroke-linecap": "round", "stroke-linejoin": "round"}));
+      if (s <= 0 && t.length > 1) { const e = t[t.length - 1]; out.push(el("circle", {cx: e[1], cy: e[0], r: .42, fill: COL[p.team]})); }
     });
     players.forEach((p, i) => {
       const q = where(p, s); if (!q.on) return;
       const kids = [el("circle", {class: "hit", cx: q.y, cy: q.x, r: 1.3}), el("circle", {class: "ring", cx: q.y, cy: q.x, r: 1.35}),
-        el("circle", {cx: q.y, cy: q.x, r: .86, fill: COL[p.team], stroke: i === sel ? "#ffd23f" : "#fff", "stroke-width": i === sel ? .36 : .2})];
+        el("circle", {cx: q.y, cy: q.x, r: .86, fill: COL[p.team], stroke: i === sel ? "#101b2d" : "#fff", "stroke-width": i === sel ? .36 : .2})];
       if (p.label) { const t = el("text", {x: q.y, y: q.x + 2.2}); t.textContent = p.label; kids.push(t); }
-      out.push(el("g", {tabindex: 0, role: "button", "data-id": "p:" + i, "aria-pressed": i === sel,
+      out.push(el("g", {tabindex: 0, role: "button", class: p === hot ? "hot" : "", "data-id": "p:" + i, "aria-pressed": i === sel,
         "aria-label": `${p.label || "Player"}, ${p.team === "other" ? "keeper or ref" : "team " + p.team}. Arrow keys move.`}, kids));
     });
-  }
-  if (mode !== "mark") {
-    if (mode === "free" && s > length() - .05) gaps().filter(q => q.d >= FREE).slice(0, 3).forEach(({a, b, d}) => {
-      const t = el("text", {class: "gapt", x: (a.y + b.y) / 2, y: (a.x + b.x) / 2 - .5}); t.textContent = `${d.toFixed(1)} m`;
-      out.push(el("line", {class: "gap", x1: a.y, y1: a.x, x2: b.y, y2: b.x}), t);
-    });
+    for (const {a, d} of free) { const t = el("text", {class: "gapt", x: a.y, y: a.x - 1.4}); t.textContent = `${d.toFixed(1)} m`; out.push(t); }   // last, so no player covers a number
   }
   bd.replaceChildren(...out);
   if (keep) bd.querySelector(`[data-id="${keep}"]`)?.focus({preventScroll: true});
@@ -174,6 +174,7 @@ function draw() { if (queued) return; queued = true; requestAnimationFrame(() =>
 /* ---------- the result: who had space when the ball arrived ---------- */
 const FREE = 2.5;                                             // metres. Positions can be half a metre out, so smaller gaps mean little
 function gaps() {
+  if (!players.some(p => p.end)) return [];                   // a screenshot has no runs, so nobody's place at the first touch is known
   const at = $("#att").value, now = players.map(p => ({p, ...where(p, length())})).filter(q => q.on);
   const def = now.filter(q => q.p.team !== at && q.p.team !== "other");
   if (!def.length) return [];
@@ -192,23 +193,52 @@ const spot = q => {
 const ASK = {markings: ["Place the pitch lines", "mark", "I couldn't read the pitch lines well enough to trust."], kick: ["Check the kick", "kick", "I wasn't sure when the ball was struck."],
   contact: ["Check the first touch", "contact", "I wasn't sure when the ball was first touched."], side: ["Choose the side", "side", "I couldn't tell which corner it came from."],
   attacking: ["Choose the attacking team", "att", "I couldn't match the taker's shirt to a team."], delivery: ["Mark the delivery", "ball", "I couldn't tell where the ball was first touched."]};
+const ZONE = q => {                                           // the same zones as routines.py
+  const y = $("#side").value === "L" ? q.y : -q.y;
+  return y < -14 ? "Short" : q.x > 11 ? "Edge of the box" : y < -2.5 ? "Near post" : y > 2.5 ? "Far post" : "Central";
+};
+const make = (tag, props = {}, kids = []) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+function summary(all, free) {
+  const team = $("#team").value.trim(), from = $("#side").value === "L" ? "left" : "right", not = (...k) => k.some(q => unsure.includes(q));
+  $("#name").textContent = !still && !players.length ? "No corner loaded" : !players.length ? team || "New corner"
+    : not("side") ? `${team ? team + " corner" : "Corner"}, side to check` : `${team ? team + " corner" : "Corner"} from the ${from}`;
+  $("#stats").hidden = $("#key").hidden = !players.length;
+  if (!players.length) return;
+  const most = free.length ? Math.max(...free.map(q => q.d)) : 0, space = not("kick", "contact", "attacking");
+  // A number resting on something unsure says so next to it, not only in the list below.
+  const cells = [["Kick to first touch", clip || openId ? length().toFixed(2) + " s" : "Not known", not("kick", "contact")],
+    ["Delivered to", ball ? ZONE(ball) : "Not marked", not("side", "delivery")],
+    ["Attackers free", all.length ? `${free.length} of ${all.length}` : "Not known", space],
+    ["Most space", most ? most.toFixed(1) + " m" : "None over 2.5 m", space]];
+  if (!all.length) cells.pop();
+  $("#stats").replaceChildren(...cells.map(([n, v, check]) => make("div", {className: check ? "check" : ""}, [make("dt", {textContent: n}), make("dd", {textContent: v}, check ? [make("small", {textContent: "to check"})] : [])])));
+  const at = $("#att").value, dot = c => { const i = make("i"); i.style.background = c; return i; };
+  $("#key").replaceChildren(make("span", {}, [dot(COL[at]), not("attacking") ? "Attacking, to check" : "Attacking"]), make("span", {}, [dot(COL[at === "A" ? "B" : "A"]), "Defending"]), make("span", {}, [dot(COL.other), "Keeper or ref"]));
+}
 function result() {
   const list = unsure.includes("markings") ? ["markings"] : unsure;   // nothing else can be worked out before the lines
   $("#ask").hidden = !list.length;
   $("#asks").replaceChildren(...list.map(k => {
-    const li = document.createElement("li"), b = document.createElement("button"), [name, to, why] = ASK[k]; b.textContent = name;
+    const [name, to, why] = ASK[k], b = make("button", {textContent: name});
     b.onclick = () => { if (to in HINT) setMode(to); else if (to === "kick" || to === "contact") { seek(to === "kick" ? kick : contact); $("#t").focus(); } else $("#" + to).focus(); };
-    li.append(why + " ", b); return li;
+    return make("li", {}, [make("span", {textContent: why}), b]);
   }));
-  const at = $("#att").value, g = players.length ? gaps() : [], free = g.filter(q => q.d >= FREE);
-  if (players.length) {
-    const time = length().toFixed(2);
-    $("#sum").textContent = `Corner from the ${$("#side").value === "L" ? "left" : "right"}, ${time} s from kick to first touch. ` +
-      (!g.length ? "Set the teams to see who had space." : free.length ? `${free.length} of ${g.length} attackers in the box had ${FREE} m or more to the nearest defender when the ball arrived.` : `Every attacker in the box had a defender within ${FREE} m when the ball arrived.`);
-  } else $("#sum").textContent = list.length ? "Everything else follows once this is settled." : "Load a clip and the kick, the first touch, both teams and every run are worked out for you.";
-  $("#gaps").replaceChildren(...(free.length ? free : g.slice(0, 3)).slice(0, 5).map(({a, d}) => {
-    const li = document.createElement("li"), i = document.createElement("i"), s = document.createElement("span"), b = document.createElement("b");
-    i.style.background = COL[at]; s.textContent = `${a.p.label ? a.p.label + ", " : ""}${spot(a)}, ${Math.max(0, a.x).toFixed(0)} m from the goal line`; b.textContent = `${d.toFixed(1)} m`; b.title = "to the nearest defender"; li.append(i, s, b); return li;
+  const at = $("#att").value, all = players.length ? gaps().sort((p, q) => q.d - p.d) : [], free = all.filter(q => q.d >= FREE);
+  summary(all, free);
+  const guess = ["kick", "contact", "attacking"].some(k => unsure.includes(k)) ? "Going by the best guess so far, " : "", cap = t => t[0].toUpperCase() + t.slice(1);
+  $("#sum").textContent = !players.length ? (list.length ? "Everything else follows once this is settled." : "Load a clip and the kick, the first touch, both teams and every run are worked out for you.")
+    : !players.some(p => p.end) ? "There are no runs yet, so who had space at the first touch isn't known. Draw them on the Runs tab."
+    : !all.length ? "Set the teams to see who had space."
+    : free.length ? `${guess}${free.length} of ${all.length} attackers in the box had ${FREE} m or more to the nearest defender when the ball arrived.` : cap(`${guess}every attacker in the box had a defender within ${FREE} m when the ball arrived.`);
+  const max = Math.max(6, ...all.map(q => q.d)); hot = null;
+  $("#gapnote").hidden = !all.length; $("#gaps").style.setProperty("--line", 100 * FREE / max + "%");
+  $("#gaps").replaceChildren(...all.map(({a, d}) => {
+    const bar = make("span", {className: "bar"}, [make("i")]), place = `${spot(a)}, ${Math.max(0, a.x).toFixed(0)}\u00a0m\u00a0out`;
+    bar.firstChild.style.width = 100 * d / max + "%"; bar.firstChild.style.background = COL[at];
+    const b = make("button", {className: d >= FREE ? "free" : "", title: "Show on the board"}, [make("span", {className: "place", textContent: a.p.label ? `${a.p.label}, ${place}` : cap(place)}), bar, make("b", {textContent: `${d.toFixed(1)} m`})]);
+    b.onclick = () => { stop(); seek(contact); pick(players.indexOf(a.p)); };
+    b.onpointerenter = b.onfocus = () => { hot = a.p; draw(); }; b.onpointerleave = b.onblur = () => { hot = null; draw(); };
+    return make("li", {}, [b]);
   }));
 }
 
@@ -233,7 +263,7 @@ function tap(q, i) {
   if (mode === "free") { if (i >= 0) pick(i); }
   if (mode === "player") { if (i >= 0) pick(i); else { players.push({...q, team: players[sel]?.team || "A", label: "", taker: false, end: null, path: [], source: "added"}); pick(players.length - 1); } }
   if (mode === "run") { if (i >= 0) pick(i); else if (players[sel]) { setRun(players[sel], q); pick(sel); } else say("Pick a player first, or drag from one."); }
-  if (mode === "ball") { ball = q; say("Delivery set. Press play to see it, then save."); }
+  if (mode === "ball") { ball = q; unsure = unsure.filter(u => u !== "delivery"); say("Delivery set. Press play to see it, then save."); }
   steps(); draw();
 }
 function pull(q, i) { if (!q) return; if (sel !== i) pick(i); mode === "run" ? setRun(players[i], q) : moveTo(players[i], q); draw(); }
@@ -312,7 +342,7 @@ function setMode(m) {
   mode = m; stop(); if (still || players.length) seek(kick);
   $$("[data-p]").forEach(d => d.hidden = d.dataset.p !== m); pick(sel);
   $("#track").hidden = !clip;
-  $("#runhelp").textContent = clip ? "Drag from a player to where they ended up to correct a run. If you moved the kick or the first touch, follow everyone again." : "Drag from each player to where they were at first contact, on either picture.";
+  $("#runhelp").textContent = clip ? "Drag from a player to where they ended up to correct a run. If you moved the kick or the first touch, follow everyone again." : "Drag from each player to where they were at the first touch, on either picture.";
   if (m !== "mark" && m !== "free" && still && !fit) ready(); else say(HINT[m]);
   steps(); draw();
 }
@@ -337,7 +367,12 @@ function seek(t, fromPlay) {
 vEl.onseeked = draw;
 function flags() {
   const max = clip ? clip.seconds : contact; $("#t").max = max; $("#t").step = clip ? 1 / clip.fps : .01;
-  $("#flags").replaceChildren(...[["Kick", kick], ["First contact", contact]].filter(() => clip).map(([n, t]) => { const s = document.createElement("span"); s.textContent = n; s.style.left = `clamp(24px, ${100 * t / max}%, calc(100% - 40px))`; return s; }));
+  const at = t => `calc(9px + (100% - 18px) * ${t / max})`;    // the slider's thumb is 18px wide, so its middle never reaches the ends
+  $("#span").hidden = !clip; $("#span").style.left = at(kick); $("#span").style.width = `calc((100% - 18px) * ${(contact - kick) / max})`;
+  $("#flags").replaceChildren(...(clip ? [["Kick", kick, "kick"], ["First touch", contact, "contact"]] : []).map(([n, t, k]) => {
+    const sure = !unsure.includes(k) && !unsure.includes("markings");
+    const b = make("button", {textContent: n, className: k + (sure ? "" : " check"), title: `Go to ${t.toFixed(2)} s${sure ? "" : ", to check"}`}); b.style.setProperty("--at", at(t)); b.onclick = () => { stop(); seek(t); }; return b;
+  }));
 }
 $("#t").oninput = () => { stop(); seek(+$("#t").value); };
 $("#back").onclick = () => { stop(); seek(now - 1 / clip.fps); }; $("#fwd").onclick = () => { stop(); seek(now + 1 / clip.fps); };
@@ -370,8 +405,8 @@ $("#setkick").onclick = async () => {
   fit = null; maps = []; refit(); setMode("mark"); say("Now match the markings on this frame.");
 };
 $("#setcon").onclick = () => {
-  if (now < kick + .3) return say("First contact should be at least 0.3 seconds after the kick.", true);
-  stop(); contact = now; flags(); $("#setcon").classList.add("set"); if (auto) run({kick, contact}); else say("First contact set.");
+  if (now < kick + .3) return say("First touch should be at least 0.3 seconds after the kick.", true);
+  stop(); contact = now; flags(); $("#setcon").classList.add("set"); if (auto) run({kick, contact}); else say("First touch set.");
 };
 
 /* ---------- finding and tracking ---------- */
@@ -478,7 +513,7 @@ async function lib() {
   if (!rows.length) { const li = document.createElement("li"); li.textContent = "Nothing saved yet. Save a few corners from one team to see their patterns."; $("#lib").append(li); }
 }
 function rep() { $("#rep").href = "/report?" + new URLSearchParams({team: $("#team").value.trim(), note: $("#sug").value}); }
-$("#team").oninput = $("#sug").oninput = rep;
+$("#sug").oninput = rep; $("#team").oninput = () => { rep(); result(); };
 
 (async () => {
   const m = await (await api("/api/marks")).json(); marks = m.marks; lines = m.lines;
