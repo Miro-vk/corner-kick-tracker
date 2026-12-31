@@ -58,7 +58,7 @@ A screenshot works too, but gives positions and no runs.
 | Darlington v Scarborough | right | right | right | 4.49 s (about 4.5) | asks |
 | Worcester City v Leiston, night | right | right | right | 7.42 s (about 7.45), asks | asks |
 | South Shields v Darlington, night | right | right | **wrong, but asks** | 0.93 s (about 0.95) | 2.69 s, not checked |
-| Southport v Merthyr, night | right | right | right, but asks | asks: the camera pans off the ball first | asks |
+| Southport v Merthyr, night | right | right | **wrong, but asks** | asks: the camera pans off the ball first | asks |
 | Southport v Bedford, sunshine | **not found, asks** | asks | asks | asks | asks |
 
 When the last four small-ground clips were first tried, the tracker read none of them. Using the goal frame fixed three, and the older Southport night clip. The method has now been tuned on all nine, so expect it to do worse on new ones.
@@ -82,7 +82,7 @@ Known weak spots are paint too faint to see, players packed in front of the goal
 | Small grounds (62) | 14 | 3 |
 | Premier League (74) | 2 | 1 |
 
-Three of the last four are goalkeepers counted as outfield players. The settings were chosen on these same clips, though a wide range of them gives nearly the same result. An all-black referee can be taken for a player in black and white hoops. Players the tracker never picks up are not counted here.
+Three of the last four are goalkeepers counted as outfield players. The settings were chosen on these same clips, though a wide range of them gives nearly the same result. An all-black referee can be taken for a player in black and white hoops. Players the tracker never picks up are not counted here. After a later change to how players are followed, a recheck matched 128 of the 136 and found 5 on the wrong team.
 
 The runs in those clips have **not** been checked against true positions, only by watching them back. Expect swaps and missing players in a crowded six-yard box.
 
