@@ -186,10 +186,11 @@ def stitch(tracks, max_gap=1.6):
         tracks = [k for k in tracks if k is not b]
 
 
-def follow(frames, pitch, detector, full_every=6, progress=None):
+def follow(frames, pitch, detector, full_every=6, progress=None, known=None):
     """Run detection, teams, camera and tracking over a clip.
 
     `frames` yields (seconds, image) and `pitch` is the map for the first frame.
+    If the map is already `known` for every frame, the camera is not followed again.
     The whole penalty area is searched every `full_every` frames. In between,
     only the areas around known players are, which is several times faster.
     Returns the tracks and the pitch map at each time.
@@ -198,7 +199,9 @@ def follow(frames, pitch, detector, full_every=6, progress=None):
     cam = model = None
     tr, maps, seen = Tracker(), [], []
     for n, (t, img) in enumerate(frames):
-        if cam is not None:
+        if known is not None:
+            pitch = known[n]
+        elif cam is not None:
             pitch = cam.update(img, last)
         near = None
         if n % full_every and tr.live:
@@ -206,7 +209,7 @@ def follow(frames, pitch, detector, full_every=6, progress=None):
             near = [b for b in near if b is not None]
         dets = detector(img, pitch, min_score=.15, near=near)
         last = [d.box for d in dets]
-        if cam is None:
+        if cam is None and known is None:
             cam = CameraTracker(img, pitch, last)
         cols = [shirt_colour(img, d.box) for d in dets]
         if n < 4:  # learn the shirts from the first few frames, then lock them

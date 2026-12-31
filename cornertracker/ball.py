@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-SPOT_X = (-.8, 2.2)       # metres from the goal line
+SPOT_X = (-1.6, 2.2)      # metres from the goal line: the map can be a metre out this far from the box
 SPOT_Y = (30.0, 38.5)     # metres from the middle of the goal: pitches vary
 
 

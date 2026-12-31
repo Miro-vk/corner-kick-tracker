@@ -350,6 +350,18 @@ def test_striped_kits_are_told_apart(one, two):
     assert kits.judge([teams.look(_person(KITS[two], rng), (20, 15, 60, 115))] * 3)[0] == names[7]
 
 
+def test_players_are_followed_when_the_camera_is_already_known(monkeypatch):
+    """A fast zoom can defeat a second attempt at following the camera, so there must not be one."""
+    from cornertracker import camera
+    def boom(*a, **k):
+        raise camera.CameraLost("blurred")
+    monkeypatch.setattr(camera.CameraTracker, "__init__", boom)
+    maps = [pitch.PitchMap(np.array([[1., 0, 100 + 5 * i], [0, 10, 400], [0, 0, 1]]), (500, 400)) for i in range(6)]
+    img = np.zeros((720, 1280, 3), np.uint8)
+    _, used = track.follow(((i / 10, img) for i in range(6)), maps[0], lambda *a, **k: [], known=maps)
+    assert [m for _, m in used] == maps
+
+
 def test_too_few_players_to_name_teams():
     rng = np.random.default_rng(0)
     runs = [[teams.look(_person(KITS["pink"], rng), (20, 15, 60, 115))]] * 3

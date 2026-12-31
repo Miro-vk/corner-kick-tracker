@@ -61,7 +61,19 @@ A screenshot works too, but gives positions and no runs.
 | Southport v Merthyr, night | right | right | right, but asks | asks: the camera pans off the ball first | asks |
 | Southport v Bedford, sunshine | **not found, asks** | asks | asks | asks | asks |
 
-When the last four small-ground clips were first tried, the tracker read none of them. Using the goal frame fixed three, and the older Southport night clip. The method has now been tuned on all nine, so expect it to do worse on new ones. Known weak spots are paint too faint to see, players packed in front of the goal, and takers hidden behind a defender, as in the South Shields clip.
+When the last four small-ground clips were first tried, the tracker read none of them. Using the goal frame fixed three, and the older Southport night clip. The method has now been tuned on all nine, so expect it to do worse on new ones.
+
+**A fair test.** Three clips the tracker had never seen were then run once, with the code frozen at `ec4dc73`. **None of the three worked unaided.** It gave no wrong answer as certain: it asked on two and stopped with an error on one.
+
+| Clip | First run | After fixing the bugs it showed |
+|---|---|---|
+| Carlisle v Tamworth, night | stopped with an error in a fast zoom | pitch, side, kick, first touch and attacking team right; asks about the kick and the team. Several blue players in the goalmouth are put on the white team |
+| Grimsby v Oldham, night | pitch right, no kick or side | side and attacking team right; kick 5.22 s (about 5.4), asks |
+| Hitchin v Bury, Veo camera, short corner | pitch not found, asks | the same |
+
+Those three have now been used for fixes too, so they no longer count as unseen.
+
+Known weak spots are paint too faint to see, players packed in front of the goal, short corners, and takers hidden behind a defender, as in the South Shields clip.
 
 **Teams.** Every tracked player in the eight clips the tracker can read was labelled by eye, 143 in all. Seven were left out because the run mixes two players or cannot be told. Of the other 136:
 
@@ -78,7 +90,7 @@ The runs in those clips have **not** been checked against true positions, only b
 
 **Simulated corners.** `python -m pytest -s` runs 20 trials with 12% missed detections, plus tests of each step. The simulation is kinder than real football.
 
-A clip takes 30 to 80 seconds after loading on two CPU cores with OpenVINO, and loading takes another 10 to 30.
+A clip takes 30 to 135 seconds after loading on two CPU cores with OpenVINO, and loading takes another 10 to 30.
 
 ## Training a model for the pitch lines
 

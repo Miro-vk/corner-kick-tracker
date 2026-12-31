@@ -281,7 +281,7 @@ def run_auto(c, net, body, hand, job) -> dict:
     job.update(doing="Following the players", progress=.7)
     at = lambda t: shot.maps[int(np.clip(c.at(t) - shot.first, 0, len(shot.maps) - 1))]
     part = {"update": lambda progress: job.update(progress=.7 + .3 * progress)}
-    out = run_track(c, net, at(kick), kick, contact, type("J", (), part)) if shot.sure else {"players": [], "kits": None}
+    out = run_track(c, net, at(kick), kick, contact, type("J", (), part), at) if shot.sure else {"players": [], "kits": None}
     side, drop = b.side, None
     who = auto.taker(out["players"], b.spot) if b.spot and found else None
     attacking, certain = auto.attacking(c, shot, b.spot if found else None, kick, net, out.pop("kits"), out["players"])
@@ -345,13 +345,15 @@ def job(jid: str):
     return _jobs[jid]
 
 
-def run_track(c, net, m, kick, contact, job) -> dict:
+def run_track(c, net, m, kick, contact, job, at=None) -> dict:
+    """Follow the players from kick to contact. m is the map at the kick; at(t) gives it at any time, if known."""
     length = contact - kick
     first, last = c.at(kick), c.at(contact)
     want = np.arange(0, length, 1 / max(FPS, min(12, 12 / length)))
     use = sorted({c.at(kick + t) for t in want} | {first, last})
     frames = ((c.times[i] - c.times[first], c[i]) for i in use)
-    tr, maps = follow(frames, m, net, progress=lambda t: job.update(progress=min(t / length, 1)))
+    tr, maps = follow(frames, m, net, progress=lambda t: job.update(progress=min(t / length, 1)),
+                      known=[at(c.times[i]) for i in use] if at else None)
     out = []
     for k in tr.runs(min_seconds=min(.6, length * .5)):
         p = k.path()
