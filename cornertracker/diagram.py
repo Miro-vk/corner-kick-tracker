@@ -67,6 +67,10 @@ def report(corners, team="", note="", source="") -> str:
             extra = ", ".join(f"{a} {n}" for d in ("swing", "outcome") for a, n in s[d].items())
             side.append(f"<p><b>From the {name} ({s['seen']} seen):</b> {escape(z)}"
                         + (f". {escape(extra)}" if extra else "") + "</p>")
+    # Counts and patterns below include guesses nobody has confirmed, so say how many.
+    k = sum(bool(c.get("unsure")) for c in corners)
+    if k:
+        side.append(f'<p class="check">{k} of {len(corners)} still {"has" if k == 1 else "have"} things to check, so this may change.</p>')
     cards = []
     for i, g in enumerate(group(corners)[:4], 1):
         c = typical(corners, g)
@@ -83,6 +87,7 @@ def report(corners, team="", note="", source="") -> str:
 body{{font:15px/1.5 Barlow,system-ui,sans-serif;color:#101b2d;max-width:860px;margin:32px auto;padding:0 16px}}
 b{{font-weight:600}}h1{{font:600 34px/1.1 "Barlow Condensed",Barlow,system-ui,sans-serif;margin:0}}
 .src{{color:#536074;margin:4px 0 16px;padding-bottom:14px;border-bottom:3px solid #101b2d}}
+.check{{background:#fff3d1;color:#7a4b00;padding:8px 12px}}
 .g{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px;margin-top:20px}}
 figure{{margin:0;break-inside:avoid}}svg{{width:100%;display:block;border:1px solid #dce1e8;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 figcaption{{margin-top:8px}}.key{{margin-top:16px}}.key span{{margin-right:14px}}.note{{border-top:1px solid #dce1e8;margin-top:16px;padding-top:12px}}

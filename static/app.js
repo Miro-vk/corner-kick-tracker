@@ -221,7 +221,11 @@ function result() {
   $("#asks").replaceChildren(...list.map(k => {
     const [name, to, why] = ASK[k], b = make("button", {textContent: name});
     b.onclick = () => { if (to in HINT) setMode(to); else if (to === "kick" || to === "contact") { seek(to === "kick" ? kick : contact); $("#t").focus(); } else $("#" + to).focus(); };
-    return make("li", {}, [make("span", {textContent: why}), b]);
+    const blind = !clip && (to === "kick" || to === "contact");    // a saved corner has no footage to check a time against
+    const guess = {kick: "Time is right", contact: "Time is right", side: $("#side").value === "L" ? "Yes, the left" : "Yes, the right", attacking: `Yes, Team ${$("#att").value}`}[k];
+    const ok = guess && make("button", {textContent: guess});
+    if (ok) ok.onclick = () => { settle(k)(); flags(); if (openId) say("Save the corner to keep that."); };
+    return make("li", {}, [make("span", {textContent: why + (blind ? " The clip isn't saved, so it has to be loaded again to check this." : "")}), make("span", {className: "acts"}, [...(blind ? [] : [b]), ...(ok ? [ok] : [])])]);
   }));
   const at = $("#att").value, all = players.length ? gaps().sort((p, q) => q.d - p.d) : [], free = all.filter(q => q.d >= FREE);
   summary(all, free);
@@ -489,16 +493,16 @@ $("#zin").onclick = () => zoom(1.5); $("#zout").onclick = () => zoom(1 / 1.5); $
 
 /* ---------- saving ---------- */
 const corner = () => ({id: openId, team: $("#team").value.trim(), side: $("#side").value, attacking: $("#att").value, seconds: length(), players, delivery: ball,
-  swing: $("#swing").value, outcome: $("#out").value, notes: $("#notes").value, match: file ? file.name : "", detected});
+  swing: $("#swing").value, outcome: $("#out").value, notes: $("#notes").value, match: file ? file.name : "", detected, unsure});
 $("#save").onclick = () => work($("#save"), "Saving.", async () => {
   const c = await (await post("/api/corners", corner())).json(); openId = c.id; $("#fresh").hidden = false; await lib(); say("Saved. Load the next corner when you are ready.");
 });
 function blank() { clear(); clip = still = file = null; cover("Load a clip of a corner", "One continuous shot from the main camera, starting a second or two before the kick. Everything stays on the machine running this app."); $("#clipbtns").hidden = true; flags(); refit(); setMode("free"); lib(); }
 $("#fresh").onclick = () => { blank(); say("Load the next corner."); };
 function open(c) {
-  if (busy) return; clear(); clip = still = file = null; players = c.players.map(p => ({...p, path: p.path || []})); ball = c.delivery; detected = c.detected || []; openId = c.id; contact = c.seconds || 2;
+  if (busy) return; clear(); clip = still = file = null; players = c.players.map(p => ({...p, path: p.path || []})); ball = c.delivery; detected = c.detected || []; unsure = c.unsure || []; openId = c.id; contact = c.seconds || 2;
   $("#team").value = c.team || ""; $("#side").value = c.side; $("#att").value = c.attacking; $("#swing").value = c.swing; $("#out").value = c.outcome; $("#notes").value = c.notes;
-  $("#fresh").hidden = false; cover("Playing on the board only", "Clips aren't saved with a corner. Load a new one here."); $("#clipbtns").hidden = true; flags(); refit(); setMode("free"); say("Opened on the board. Press play to watch it back."); lib(); rep();
+  $("#fresh").hidden = false; cover("Playing on the board only", "Clips aren't saved with a corner. Load a new one here."); $("#clipbtns").hidden = true; flags(); refit(); setMode("free"); say(unsure.length ? "Opened on the board. There are still things to check." : "Opened on the board. Press play to watch it back."); lib(); rep();
 }
 async function lib() {
   const rows = await (await api("/api/corners")).json();
@@ -508,7 +512,7 @@ async function lib() {
     a.className = "open"; a.textContent = `${c.team || "No team"}, from the ${c.side === "L" ? "left" : "right"}${c.outcome ? ", " + c.outcome : ""}`; if (c.id === openId) a.setAttribute("aria-current", "true"); a.onclick = () => open(c);
     d.className = "del"; d.textContent = "Delete"; d.setAttribute("aria-label", "Delete " + a.textContent);
     d.onclick = async () => { if (d.textContent === "Delete") { d.textContent = "Sure?"; setTimeout(() => d.textContent = "Delete", 3000); return; } try { await api("/api/corners/" + c.id, {method: "DELETE"}); if (c.id === openId) openId = ""; lib(); } catch (e) { say(e.message, true); } };
-    li.append(a, d); return li;
+    li.append(a, ...(c.unsure?.length ? [make("small", {className: "tag", textContent: "to check"})] : []), d); return li;
   }));
   if (!rows.length) { const li = document.createElement("li"); li.textContent = "Nothing saved yet. Save a few corners from one team to see their patterns."; $("#lib").append(li); }
 }

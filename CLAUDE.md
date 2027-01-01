@@ -13,7 +13,7 @@ Miro is a second-year computer engineering student. This is a portfolio piece, a
 - **Never commit footage, model weights or anything in `data/`.** The repo is public and the clips belong to clubs and broadcasters. `.gitignore` covers this, but check `git status` before each commit. `samples/university-attack.mp4` is the one allowed video.
 - **It should work with no input.** When it is not sure it must ask (the `unsure` list in the result), never present a guess as certain. A wrong answer shown as certain is the worst kind of bug here.
 - **Report results honestly in the README**, including failures. Say which clips a method was tuned on.
-- Run `python -m pytest -q` before pushing (about 5 minutes, 81 tests). Do not judge it by the last line of a pipe: use `set -o pipefail`.
+- Run `python -m pytest -q` before pushing (about 5 minutes, 82 tests). Do not judge it by the last line of a pipe: use `set -o pipefail`.
 - Check a change on real clips as well. The simulated corners are kinder than real football.
 - No force pushes.
 

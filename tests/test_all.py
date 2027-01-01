@@ -389,6 +389,19 @@ def test_save_report_delete(client):
     assert client.get("/api/corners").json() == []
 
 
+def test_a_saved_corner_keeps_what_was_unsure(client):
+    c = corner(ROUTINES[0], "L", np.random.default_rng(0))
+    c = client.post("/api/corners", json={**c, "unsure": ["attacking", "contact"]}).json()
+    assert client.get("/api/corners").json()[0]["unsure"] == ["attacking", "contact"]
+    assert "1 of 1 still has things to check" in client.get("/report").text
+    client.post("/api/corners", json={**c, "unsure": []})          # settled, then saved again
+    assert client.get("/api/corners").json()[0]["unsure"] == []
+    assert "to check" not in client.get("/report").text
+    old = {k: v for k, v in c.items() if k != "unsure"}            # saved before this was kept
+    web.save([old])
+    assert client.get("/report").status_code == 200
+
+
 def test_errors_are_readable(client):
     assert "four" in client.post("/api/fit", json={"clicks": {}}).json()["detail"]
     assert client.get("/api/video/..%2f..%2fetc/frame").status_code == 404
