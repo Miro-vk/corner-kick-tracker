@@ -19,11 +19,12 @@ from cornertracker import auto, autopitch, clip, diagram, pitch, pitchmodel, rou
 from cornertracker.camera import CameraLost
 from cornertracker.detect import Detector
 from cornertracker.teams import TeamModel, shirt_colour
-from cornertracker.track import follow
+from cornertracker.track import follow, stitch
 
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
 STORE = DATA / "corners.json"
+AFTER = 5.0  # seconds to keep following after the first touch, unless the shot ends or you say when
 FPS = 6  # frames per second used for tracking, more when the ball is touched early
 app = FastAPI(title="Corner kick tracker")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
@@ -46,7 +47,8 @@ class Player(Point):
     label: str = ""
     taker: bool = False
     end: Point | None = None
-    path: list[tuple[float, float, float]] = Field(default_factory=list)  # seconds, x, y
+    path: list[tuple[float, float, float]] = Field(default_factory=list)  # seconds, x, y, up to the first touch
+    after: list[tuple[float, float, float]] = Field(default_factory=list)  # and from there until play ends
     source: Literal["found", "moved", "added"] = "added"
 
 
@@ -54,6 +56,7 @@ class Corner(BaseModel):
     id: str = ""
     team: str = ""
     seconds: float = 2.0  # from kick to first contact
+    finish: float | None = None  # from kick to the end of play
     side: Literal["L", "R"]
     attacking: Literal["A", "B"]
     players: list[Player]
@@ -154,19 +157,13 @@ def add_video(file: UploadFile = File(...)):
             p.unlink()
         raise bad(e)
     path.unlink(missing_ok=True)
-    return {"id": vid, **{k: info[k] for k in ("fps", "seconds", "cut", "width", "height")}}
-
-
-@app.get("/api/video/{vid}/play")
-def play(vid: str):
-    video(vid)
-    return FileResponse(DATA / f"{vid}.webm", media_type="video/webm")
+    return {"id": vid, **{k: info[k] for k in ("fps", "seconds", "cut", "width", "height", "times")}}
 
 
 @app.get("/api/video/{vid}/frame")
 def frame(vid: str, t: float = 0):
     c = video(vid)
-    return Response(c.jpeg(c.at(t)), media_type="image/jpeg")
+    return Response(c.jpeg(c.at(t)), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.post("/api/detect")
@@ -226,6 +223,7 @@ class AutoIn(BaseModel):
     vid: str
     kick: float | None = None      # set these to overrule what was found
     contact: float | None = None
+    end: float | None = None       # when play was over
     clicks: Clicks = Field(default_factory=dict)   # markings placed by hand
     at: float = 0                                  # and the moment they were placed on
 
@@ -280,10 +278,12 @@ def run_auto(c, net, body, hand, job) -> dict:
             unsure.append("contact")
         contact = kick + 1.4 if contact is None else contact
     contact = float(np.clip(contact, kick + .3, max(z, kick + .3)))
+    # Nothing here can tell a goal or a clearance, so follow on for a while and let the page say when play ended.
+    finish = float(np.clip(contact + AFTER if body.end is None else min(body.end, contact + 15), contact, max(z, contact)))
     job.update(doing="Following the players", progress=.7)
     at = lambda t: shot.maps[int(np.clip(c.at(t) - shot.first, 0, len(shot.maps) - 1))]
     part = {"update": lambda progress: job.update(progress=.7 + .3 * progress)}
-    out = run_track(c, net, at(kick), kick, contact, type("J", (), part), at) if shot.sure else {"players": [], "kits": None}
+    out = run_track(c, net, at(kick), kick, contact, type("J", (), part), at, finish) if shot.sure else {"players": [], "kits": None}
     side, drop = b.side, None
     who = auto.taker(out["players"], b.spot) if b.spot and found else None
     attacking, certain = auto.attacking(c, shot, b.spot if found else None, kick, net, out.pop("kits"), out["players"])
@@ -304,7 +304,7 @@ def run_auto(c, net, body, hand, job) -> dict:
     every = max(1, round(len(shot.maps) / 150))
     maps = [{"t": c.times[shot.first + i] - kick, "G": (m.G / m.G[2, 2]).tolist()}
             for i, m in enumerate(shot.maps) if i % every == 0 or i == len(shot.maps) - 1]
-    return {**out, "maps": maps if shot.sure else [], "fit": fitted(at(kick)) if shot.sure else None, "kick": kick, "contact": contact, "side": side,
+    return {**out, "maps": maps if shot.sure else [], "fit": fitted(at(kick)) if shot.sure else None, "kick": kick, "contact": contact, "finish": finish if shot.sure else contact, "side": side,
             "attacking": attacking, "delivery": drop, "unsure": unsure,
             "ball": [[t - kick, u, v] for t, u, v in b.seen] if b.seen and found else []}
 
@@ -347,24 +347,36 @@ def job(jid: str):
     return _jobs[jid]
 
 
-def run_track(c, net, m, kick, contact, job, at=None) -> dict:
-    """Follow the players from kick to contact. m is the map at the kick; at(t) gives it at any time, if known."""
+def run_track(c, net, m, kick, contact, job, at=None, finish=None) -> dict:
+    """Follow the players from kick to contact. m is the map at the kick; at(t) gives it at any time, if known.
+
+    Runs, teams and ends are settled from kick to contact alone. What the same players
+    do until `finish` is added as `after`, and never changes them.
+    """
     length = contact - kick
     first, last = c.at(kick), c.at(contact)
     want = np.arange(0, length, 1 / max(FPS, min(12, 12 / length)))
     use = sorted({c.at(kick + t) for t in want} | {first, last})
+    mark = len(use)
+    if finish is not None and at:
+        use += sorted({i for t in np.arange(contact, finish + 1e-6, 1 / FPS) if (i := c.at(t)) > last} | ({c.at(finish)} - set(range(last + 1))))
+    whole = c.times[use[-1]] - c.times[first] or length
     frames = ((c.times[i] - c.times[first], c[i]) for i in use)
-    tr, maps = follow(frames, m, net, progress=lambda t: job.update(progress=min(t / length, 1)),
-                      known=[at(c.times[i]) for i in use] if at else None)
+    tr, maps = follow(frames, m, net, progress=lambda t: job.update(progress=min(t / whole, 1)),
+                      known=[at(c.times[i]) for i in use] if at else None, mark=mark)
+    early = tr.early or tr
+    later = {i: k for k in stitch(tr.done + tr.live) for i in k.ids} if len(use) > mark else {}
+    touch = c.times[last] - c.times[first]
     out = []
-    for k in tr.runs(min_seconds=min(.6, length * .5)):
+    for k in early.runs(min_seconds=min(.6, length * .5)):
         p = k.path()
         if p[:, 1].min() > 32:  # never came near the box
             continue
         out.append({"x": p[0, 1], "y": p[0, 2], "team": k.team,
                     "end": {"x": p[-1, 1], "y": p[-1, 2]}, "path": p.round(2).tolist(),
+                    "after": [q for q in later[k.ids[-1]].path().round(2).tolist() if q[0] > touch + .005] if later else [],
                     "partial": bool(p[0, 0] > .3 or p[-1, 0] < length - .4)})
-    return {"players": out, "kits": tr.kits, "maps": [{"t": t, "G": (q.G / q.G[2, 2]).tolist()} for t, q in maps]}
+    return {"players": out, "kits": early.kits, "maps": [{"t": t, "G": (q.G / q.G[2, 2]).tolist()} for t, q in maps]}
 
 
 @app.post("/api/diagram")

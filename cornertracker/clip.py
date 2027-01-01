@@ -1,20 +1,19 @@
 """Turn whatever was uploaded into something the rest can rely on.
 
 Phone recordings arrive rotated, with black bars and an uneven frame rate, in
-formats many browsers cannot play. This keeps every frame with its true time
-for analysis, and writes a small steady copy for the page to play.
+formats many browsers cannot play. This keeps every frame with its true time,
+both for analysis and for the page, which plays these same frames.
 """
 from __future__ import annotations
 
 import json
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-MAX_SECONDS, MAX_FPS, MAX_WIDTH, PLAY_WIDTH, PLAY_FPS = 20, 30, 1920, 960, 30
+MAX_SECONDS, MAX_FPS, MAX_WIDTH = 20, 30, 1920
 
 
 def bars(frames) -> tuple[int, int, int, int]:
@@ -40,7 +39,7 @@ def bars(frames) -> tuple[int, int, int, int]:
 
 
 def prepare(src: Path, stem: Path) -> dict:
-    """Write stem.frames, stem.json and stem.webm. Raises ValueError if unreadable."""
+    """Write stem.frames and stem.json. Raises ValueError if unreadable."""
     cap = cv2.VideoCapture(str(src))
     fps = cap.get(cv2.CAP_PROP_FPS)
     fps = fps if 1 < fps < 1000 else 25.0
@@ -58,13 +57,9 @@ def prepare(src: Path, stem: Path) -> dict:
     x0, y0, x1, y1 = bars(first)
     k = min(1.0, MAX_WIDTH / (x1 - x0))
     size = (int((x1 - x0) * k) // 2 * 2, int((y1 - y0) * k) // 2 * 2)
-    k2 = min(1.0, PLAY_WIDTH / size[0])
-    play = (int(size[0] * k2) // 2 * 2, int(size[1] * k2) // 2 * 2)
     cap.release()
     cap = cv2.VideoCapture(str(src))
-    film = cv2.VideoWriter(str(stem.with_suffix(".webm")), cv2.VideoWriter_fourcc(*"VP80"), PLAY_FPS, play)
-    pen = ThreadPoolExecutor(1)      # encoding is the slow part, so do it alongside
-    offsets, last, start, i, shown, small, cut = [0], None, None, 0, 0, None, False
+    offsets, last, start, i, cut = [0], None, None, 0, False
     with stem.with_suffix(".frames").open("wb") as f:
         while cap.grab():
             t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
@@ -82,22 +77,14 @@ def prepare(src: Path, stem: Path) -> dict:
             if not ok:
                 break
             img = cv2.resize(img[y0:y1, x0:x1], size, interpolation=cv2.INTER_AREA)
-            while small is not None and shown / PLAY_FPS < t - start - 1e-6:
-                pen.submit(film.write, small); shown += 1
-            small = cv2.resize(img, play, interpolation=cv2.INTER_AREA)
             buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()
             f.write(buf)
             offsets.append(offsets[-1] + len(buf)); stamps.append(t - start)
     cap.release()
     if len(stamps) < 5:
-        pen.shutdown(); film.release()
         raise ValueError("That clip is too short to use.")
     step = float(np.median(np.diff(stamps)))
     end = stamps[-1] + step
-    while shown / PLAY_FPS < end - 1e-6:
-        pen.submit(film.write, small); shown += 1
-    pen.shutdown()
-    film.release()
     info = {"times": stamps, "offsets": offsets, "fps": 1 / step, "seconds": end, "cut": cut,
             "width": size[0], "height": size[1]}
     stem.with_suffix(".json").write_text(json.dumps(info))

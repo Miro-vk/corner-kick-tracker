@@ -24,6 +24,9 @@ If something is wrong, the other tabs are for fixing it:
 - **Runs.** Drag from a player to where they ended up.
 - **Delivery.** Click where the ball was first touched.
 - **Kick is here / First touch is here** under the footage move those moments and follow the players again.
+- **Play is over here** sets where the replay stops. The tracker cannot tell a goal or a clearance, so until you press it, it follows the players for 5 seconds after the first touch, or until the camera shot ends, and calls that point *Tracking ends*.
+
+The menu beside them plays either the corner or the whole clip. *Hide players* takes the dots off the footage.
 
 A screenshot works too, but gives positions and no runs.
 
@@ -31,7 +34,7 @@ A screenshot works too, but gives positions and no runs.
 
 | Step | File | Method |
 |---|---|---|
-| Any upload to clean frames | `clip.py` | Crops black bars, keeps every frame's true time, writes a small copy the browser can play |
+| Any upload to clean frames | `clip.py` | Crops black bars, keeps every frame with its true time. The page plays these same frames, so the dots always match the picture |
 | Finding the pitch | `autopitch.py` | Neighbouring frames are laid over each other so players fade and faint lines stand out. White lines are matched to the real markings in every way that fits, and impossible cameras are thrown out. Several frames must agree |
 | A faster first guess (optional) | `pitchmodel.py` | A trained YOLO pose model finds 11 points of the box. Its guess is slid onto the painted lines and must score as well as any other |
 | Finding the goal | `goal.py` | Small grounds are filmed from low down with little paint showing. The goal frame is always 7.32 × 2.44 m, so it limits where the camera can be, and the painted lines settle the rest |
@@ -117,6 +120,7 @@ The public images are [football-field-detection](https://universe.roboflow.com/r
 
 ## Limits
 
+- What happens after the first touch is only for watching back. It is not used for teams, space or routines, and it has not been checked against real clips.
 - A ball in the air cannot be placed on the ground from one camera, so the delivery is put at the feet of whoever it reached.
 - Positions can be half a metre out or more, so a gap of less than 2.5 m is not called free.
 - If the taker or the ball is out of the picture, it asks for the side and the kick.
