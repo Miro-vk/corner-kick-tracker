@@ -24,7 +24,7 @@ If something is wrong, the other tabs are for fixing it:
 - **Runs.** Drag from a player to where they ended up.
 - **Delivery.** Click where the ball was first touched.
 - **Kick is here / First touch is here** under the footage move those moments and follow the players again.
-- **Play is over here** sets where the replay stops. The tracker cannot tell a goal or a clearance, so until you press it, it follows the players for 5 seconds after the first touch, or until the camera shot ends, and calls that point *Tracking ends*.
+- **Play is over here** sets where the replay stops. The tracker cannot tell a goal or a clearance, so until you press it, it follows the players for 1.5 seconds after the first touch, or until the camera shot ends, and calls that point *Tracking ends*. That is a typical length, not a reading of the play. Going by eye on nine real corners, play was over 0.6 to 1.7 seconds after the touch on eight of them. The ninth was a scramble that lasted about 3.5 seconds, so it stops too early there. Move to a later moment and press the button to follow for longer.
 
 The menu beside them plays either the corner or the whole clip. *Hide players* takes the dots off the footage.
 
