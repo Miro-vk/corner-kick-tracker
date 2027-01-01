@@ -65,13 +65,15 @@ main{padding:16px 24px 32px}
 #t{-webkit-appearance:none;appearance:none;position:relative;z-index:1;width:100%;margin:0;height:24px;display:block;background:none;cursor:pointer}
 #t::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;border:3px solid #fff;background:var(--ink);box-shadow:0 0 0 1px var(--ink)}
 #t::-moz-range-thumb{box-sizing:border-box;width:18px;height:18px;border-radius:50%;border:3px solid #fff;background:var(--ink);box-shadow:0 0 0 1px var(--ink)}
-.track::before,#span{content:"";position:absolute;top:9px;height:6px;border-radius:3px}
+.track::before,#span,#rest{content:"";position:absolute;top:9px;height:6px;border-radius:3px}
 .track::before{left:0;right:0;background:var(--rule)}
 #span{background:#8d9aab;border-radius:0}
+#rest{background:#bcc5d1;border-radius:0}
 #flags{position:relative;height:22px}
 /* Kick ends where the shaded part starts and First touch starts where it ends, so they never run into each other. */
 #flags button{position:absolute;border:0;background:none;padding:2px 6px;font-size:14px;color:var(--soft);white-space:nowrap}
-#flags .kick{left:max(var(--at),38px);transform:translateX(-100%)}#flags .contact{left:min(var(--at),calc(100% - 78px))}
+#flags .kick{left:max(var(--at),38px);transform:translateX(-100%)}#flags .contact{left:min(var(--at),calc(100% - 78px))}#flags .end{left:min(var(--at),100%);transform:translateX(-100%);white-space:nowrap}
+#flags.tight{height:44px}#flags.tight .end{top:22px;left:max(var(--at),96px)}
 #flags .check{background:var(--check);color:var(--check-ink)}
 #flags button:hover{color:var(--ink);text-decoration:underline}
 #tv{font:600 22px/1 var(--figures);font-variant-numeric:tabular-nums;min-width:62px;text-align:right}

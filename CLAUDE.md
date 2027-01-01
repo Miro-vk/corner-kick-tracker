@@ -13,7 +13,7 @@ Miro is a second-year computer engineering student. This is a portfolio piece, a
 - **Never commit footage, model weights or anything in `data/`.** The repo is public and the clips belong to clubs and broadcasters. `.gitignore` covers this, but check `git status` before each commit. `samples/university-attack.mp4` is the one allowed video.
 - **It should work with no input.** When it is not sure it must ask (the `unsure` list in the result), never present a guess as certain. A wrong answer shown as certain is the worst kind of bug here.
 - **Report results honestly in the README**, including failures. Say which clips a method was tuned on.
-- Run `python -m pytest -q` before pushing (about 5 minutes, 82 tests). Do not judge it by the last line of a pipe: use `set -o pipefail`.
+- Run `python -m pytest -q` before pushing (about 5 minutes, 83 tests). Do not judge it by the last line of a pipe: use `set -o pipefail`.
 - Check a change on real clips as well. The simulated corners are kinder than real football.
 - No force pushes.
 
@@ -42,7 +42,7 @@ python <checks>/check_clips.py <clips> --only Grimsby   # one
 2. `auto.shots` follows the camera and splits at cuts. Only the longest shot is used.
 3. `auto.map_shot` maps several frames with `autopitch.find` and keeps the answer they agree on. Guesses come from the goal frame (`goal.py`), the trained model (`pitchmodel.py`) if present, and the painted lines. All are scored against the paint. The slow line search only runs if the first two do not settle it.
 4. `ball.find` gets the side, kick, flight and first touch.
-5. `run_track` follows players from kick to first touch, reusing the camera movement from step 2.
+5. `run_track` follows players from kick to first touch, reusing the camera movement from step 2. It then follows the same players for up to 5 more seconds (`after`), for the replay only. That part must never change the runs, teams or ends from kick to first touch, because those are what `check_clips.py` measures.
 6. `teams.Kits` sorts teams from each player's whole run. `auto.attacking` decides who is taking the corner from the taker's kit.
 
 Pitch coordinates are metres: x is the distance from the goal line into the pitch, y runs along the goal line, and negative y is the attackers' left. Side "L" is the attackers' left. Team "A" is the brighter shirt.
@@ -60,6 +60,7 @@ Last full check with `check_clips.py` (31 December 2026): 5 of 128 matched playe
 - When the taker cannot be seen, the attacking team is a guess from who stands nearer goal. It is wrong on South Shields and Southport v Merthyr, and asks on both.
 - An all-black referee can pass for a player in black and white hoops.
 - Veo footage (Hitchin): wide, low, soft picture with almost no visible paint. Small clubs often use these cameras, so this matters.
+- The end of play (a goal, a clearance) is not detected. It follows for 5 seconds after the first touch, or to the end of the shot, until someone presses *Play is over here*.
 - Short corners are not handled at all.
 - Kicks can be missed or about 0.2 s early (Grimsby).
 - Speed: about 30 to 135 seconds a clip on two CPU cores.
@@ -75,6 +76,7 @@ Last full check with `check_clips.py` (31 December 2026): 5 of 128 matched playe
 ## Tried already
 
 - **The trained model on its own.** It scored 100% on images like its training set, then found nothing on one real clip and was about 16 m out on another while 98% confident. It is only used as a hint.
+- **Playing the clip with a `<video>`.** In Miro's browser the picture stood still while its clock ran on, so the dots moved without the players. The page now plays the stored frames and uses the time of the one on screen.
 - **Average shirt colour for teams.** Stripes average to a grey nobody wears.
 - **Learning the teams from the first few frames.** Too few players are clear of each other. That quick version is still used inside the tracker, to keep crossing players apart.
 - **Following the camera a second time while tracking players.** It fails in fast zooms, and the movement is already known.

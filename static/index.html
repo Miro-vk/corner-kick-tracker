@@ -26,7 +26,7 @@
   <div class="views">
     <section class="view" aria-label="Footage">
       <canvas id="cv" width="1280" height="720" tabindex="0" aria-label="Footage. Use the pitch board to edit with the keyboard."></canvas>
-      <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit">Fit</button></div>
+      <div class="zoom"><button id="dots">Hide players</button><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit">Fit</button></div>
       <label class="drop" id="drop" for="file"><b id="dt">Load a clip of a corner</b><span id="dx">One continuous shot from the main camera, starting a second or two before the kick. A screen recording is fine. Everything stays on the machine running this app.</span><i class="btn">Choose a file</i></label>
       <div class="wait" id="wait" hidden><b id="wt">Loading the clip</b><div id="bar"><div></div></div><span>This can take a couple of minutes.</span></div>
     </section>
@@ -40,12 +40,13 @@
     <button id="play" class="round" aria-label="Play the replay"><svg viewBox="0 0 20 20" aria-hidden="true"><path id="pic" d="M6 4l10 6-10 6z"/></svg></button>
     <div class="track">
       <input type="range" id="t" min="0" max="2" step="0.01" value="0" aria-label="Time">
-      <div id="span" aria-hidden="true"></div>
+      <div id="span" aria-hidden="true"></div><div id="rest" aria-hidden="true"></div>
       <div id="flags"></div>
     </div>
     <output id="tv" for="t">0.00 s</output>
     <span id="clipbtns" hidden><button id="back" aria-label="Back one frame">−1</button><button id="fwd" aria-label="Forward one frame">+1</button>
-      <button id="setkick">Kick is here</button><button id="setcon">First touch is here</button></span>
+      <button id="setkick">Kick is here</button><button id="setcon">First touch is here</button><button id="setend">Play is over here</button>
+      <label for="range" class="sr">What to play</label><select id="range"><option value="corner">Play the corner</option><option value="clip">Play the whole clip</option></select></span>
     <label for="speed" class="sr">Speed</label>
     <select id="speed"><option value="0.25">¼ speed</option><option value="0.5" selected>½ speed</option><option value="1">Full speed</option></select>
   </div>
@@ -119,7 +120,6 @@
     </section>
   </div>
 </main>
-<video id="v" muted playsinline preload="auto" hidden></video>
 <script src="/static/app.js"></script>
 </body>
 </html>

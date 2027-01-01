@@ -8,6 +8,7 @@ then keep existing players alive through a crowd.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -33,8 +34,10 @@ class Track:
     P: np.ndarray = None
     looks: list = field(default_factory=list)
     side: str | None = None             # settled from the whole run
+    ids: list = None                    # every broken-off piece this run was joined from
 
     def __post_init__(self):
+        self.ids = self.ids or [self.id]
         if self.s is None:
             self.s = np.r_[self.z[0], 0, 0]
             self.P = _blocks(self.R[0], np.eye(2) * 3.0**2)
@@ -105,6 +108,7 @@ class Tracker:
         self.live: list[Track] = []
         self.done: list[Track] = []
         self.kits = None                    # both teams' kits, known once runs() is called
+        self.early: Tracker | None = None
 
     def update(self, t, xy, teams, scores, cov=None, boxes=None, looks=None):
         xy, scores = np.asarray(xy, float).reshape(-1, 2), np.asarray(scores, float)
@@ -181,19 +185,20 @@ def stitch(tracks, max_gap=1.6):
         _, a, b = best
         for v, n in b.votes.items():
             a.votes[v] = a.votes.get(v, 0) + n
-        a.looks = a.looks + b.looks
+        a.looks, a.ids = a.looks + b.looks, a.ids + b.ids
         a.t, a.z, a.R, a.s, a.P, a.box = a.t + b.t, a.z + b.z, a.R + b.R, b.s, b.P, b.box
         tracks = [k for k in tracks if k is not b]
 
 
-def follow(frames, pitch, detector, full_every=6, progress=None, known=None):
+def follow(frames, pitch, detector, full_every=6, progress=None, known=None, mark=None):
     """Run detection, teams, camera and tracking over a clip.
 
     `frames` yields (seconds, image) and `pitch` is the map for the first frame.
     If the map is already `known` for every frame, the camera is not followed again.
     The whole penalty area is searched every `full_every` frames. In between,
     only the areas around known players are, which is several times faster.
-    Returns the tracks and the pitch map at each time.
+    Returns the tracks and the pitch map at each time. With `mark`, the tracks as
+    they stood after that many frames are kept in `.early`, untouched by what follows.
     """
     from .camera import CameraTracker
     cam = model = None
@@ -222,6 +227,8 @@ def follow(frames, pitch, detector, full_every=6, progress=None, known=None):
                   pitch.spread(feet) if dets else None, last,
                   [look(img, b, last) for b in last])
         maps.append((t, pitch))
+        if mark == n + 1:
+            tr.early = deepcopy(tr)
         if progress:
             progress(t)
     return tr, maps

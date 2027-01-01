@@ -142,6 +142,24 @@ def test_real_footage(tmp_path, monkeypatch):
     assert np.median(scores) >= 5
 
 
+@pytest.mark.skipif(not detect.WEIGHTS.exists(), reason="model not downloaded")
+def test_following_on_after_the_first_touch_changes_nothing_before_it(tmp_path):
+    root = web.ROOT / "samples"
+    clip.prepare(root / "university-attack.mp4", tmp_path / "u")
+    c, net = clip.Clip(tmp_path / "u"), detect.Detector()
+    shot = auto.map_by_hand(c, auto.shots(c), pitch.fit(json.loads((root / "university-attack.json").read_text())["markings"]), 0)
+    at = lambda t: shot.maps[min(c.at(t), len(shot.maps) - 1)]
+    short, long = (web.run_track(c, net, at(0), 0, 1.5, {}, at, finish) for finish in (None, 3.0))
+    strip = lambda out: [{k: v for k, v in p.items() if k != "after"} for p in out["players"]]
+    assert strip(short) == strip(long) and len(strip(short)) >= 7
+    assert not any(p["after"] for p in short["players"])
+    on = [p for p in long["players"] if p["after"]]
+    assert len(on) >= 5
+    for p in on:
+        assert p["after"][0][0] > 1.5 and p["after"][-1][0] <= 3.01
+        assert p["after"][0][0] - p["path"][-1][0] > .5 or np.hypot(*np.subtract(p["after"][0][1:], p["path"][-1][1:])) < 2.5
+
+
 # --- step 6 -----------------------------------------------------------------
 ROUTINES = [
     dict(delivery=(4, -4), runs=[((11, -2), (4, -4)), ((12, 1), (6, 0)), ((11, 4), (5, 5)), ((8, -6), (7, -3))]),
@@ -281,7 +299,7 @@ def test_frames_keep_their_times(tmp_path):
     c = clip.Clip(tmp_path / "a")
     assert len(c) == 30 and abs(info["seconds"] - 1.2) < .05
     assert c.at(.401) == 10 and c.at(99) == 29
-    assert (tmp_path / "a.webm").stat().st_size > 1000
+    assert info["times"] == c.times                        # the page plays these same frames
 
 
 def test_cuts_split_a_clip_into_shots():
@@ -428,6 +446,7 @@ def test_video_to_runs(client, tmp_path, monkeypatch):
             break
         time.sleep(.05)
     out = j["result"]
+    assert out["finish"] == pytest.approx(2, abs=.06)      # the clip ends there
     assert 10 <= len(out["players"]) <= 14
     assert "side" in out["unsure"] and "markings" not in out["unsure"]   # no ball, so it must ask
     assert len(out["players"][0]["path"]) > 5 and out["maps"][-1]["t"] == pytest.approx(2, abs=.05)
