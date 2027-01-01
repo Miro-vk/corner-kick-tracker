@@ -61,6 +61,7 @@ Last full check with `check_clips.py` (31 December 2026): 5 of 128 matched playe
 - An all-black referee can pass for a player in black and white hoops.
 - Veo footage (Hitchin): wide, low, soft picture with almost no visible paint. Small clubs often use these cameras, so this matters.
 - The end of play (a goal, a clearance) is not detected. It follows for 5 seconds after the first touch, or to the end of the shot, until someone presses *Play is over here*.
+- Space is measured to the defenders the tracker saw. `nearest` in `static/app.js` allows for one who was lost from view (4 m/s since last seen), but not for one who was never found.
 - Short corners are not handled at all.
 - Kicks can be missed or about 0.2 s early (Grimsby).
 - Speed: about 30 to 135 seconds a clip on two CPU cores.

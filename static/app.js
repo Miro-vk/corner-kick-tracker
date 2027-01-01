@@ -140,7 +140,7 @@ function drawBoard() {
          el("circle", {cx: y, cy: x, r: on ? 1 : .75, fill: set ? "#f26b21" : "#fff", stroke: on ? "#101b2d" : set ? "#fff" : "#7b8794", "stroke-width": on ? .35 : .2})]));
     }
   } else {
-    const free = mode === "free" && players.length && !playing && Math.abs(s - length()) < .05 ? gaps().filter(q => q.d >= FREE) : [];
+    const free = mode === "free" && players.length && !playing && Math.abs(s - length()) < .05 ? gaps().filter(isFree) : [];
     for (const {a, b, d} of free) {                          // drawn to scale: no defender stands inside the circle
       out.push(el("circle", {class: "room", cx: a.y, cy: a.x, r: d, fill: COL[a.p.team], stroke: COL[a.p.team]}));
       out.push(el("line", {class: "gap", x1: a.y, y1: a.x, x2: b.y, y2: b.x}));
@@ -175,16 +175,87 @@ function draw() { if (queued) return; queued = true; requestAnimationFrame(() =>
 
 /* ---------- the result: who had space when the ball arrived ---------- */
 const FREE = 2.5;                                             // metres. Positions can be half a metre out, so smaller gaps mean little
+const JOG = 4;                                                // metres a second a defender may cover while lost from view
+function nearest(a, s) {                                      // the closest defender to a place, s seconds after the kick
+  let best = null, sure = true;
+  const def = players.filter(q => q.team !== $("#att").value && q.team !== "other").map(p => ({p, ...where(p, s)}));
+  for (const q of def) if (q.on) { const d = Math.hypot(q.x - a.x, q.y - a.y); if (!best || d < best.d) best = {b: q, d}; }
+  // Space only counts if nobody who was lost from view could have been inside it.
+  if (best && best.d >= FREE) for (const q of def) if (!q.on) {
+    const t = q.p.path, gone = Math.max(t[0][0] - s, s - t[t.length - 1][0]);
+    if (Math.hypot(q.x - a.x, q.y - a.y) - JOG * gone < FREE) sure = false;
+  }
+  return best && {...best, sure};
+}
 function gaps() {
   if (!players.some(p => p.end)) return [];                   // a screenshot has no runs, so nobody's place at the first touch is known
   const at = $("#att").value, now = players.map(p => ({p, ...where(p, length())})).filter(q => q.on);
-  const def = now.filter(q => q.p.team !== at && q.p.team !== "other");
-  if (!def.length) return [];
-  return now.filter(q => q.p.team === at && !q.p.taker && q.x < 20 && Math.abs(q.y) < 21).map(a => {
-    const b = def.reduce((m, q) => Math.hypot(q.x - a.x, q.y - a.y) < Math.hypot(m.x - a.x, m.y - a.y) ? q : m);
-    return {a, b, d: Math.hypot(a.x - b.x, a.y - b.y)};
-  }).sort((p, q) => (q.d >= FREE) - (p.d >= FREE) || Math.hypot(p.a.x, p.a.y) - Math.hypot(q.a.x, q.a.y));
+  return now.filter(q => q.p.team === at && !q.p.taker && q.x < 20 && Math.abs(q.y) < 21).map(a => ({a, ...nearest(a, length())})).filter(q => q.b)
+    .sort((p, q) => (q.d >= FREE) - (p.d >= FREE) || Math.hypot(p.a.x, p.a.y) - Math.hypot(q.a.x, q.a.y));
 }
+const isFree = q => q.d >= FREE && q.sure;
+/* The same distance at every moment from the kick to the first touch: [{s, d}]. d is null where it can't be known. */
+const STEPS = 50;
+function history(p) {
+  const L = length();
+  if (!(p.path?.length > 1)) return [];                       // a run drawn by hand has a start and an end, but nobody saw the middle
+  const drawn = players.some(q => q.team !== p.team && q.team !== "other" && !(q.path?.length > 1));
+  return Array.from({length: STEPS + 1}, (_, i) => {
+    const s = Math.max(.001, L * i / STEPS), a = where(p, s), n = a.on && nearest(a, s);
+    return {s, d: n && n.sure && (!drawn || i === STEPS || n.d < FREE) ? n.d : null};
+  });
+}
+function story(h) {                                           // that history in a few words
+  if (!h.length) return "";
+  const end = h[h.length - 1], L = end.s;
+  if (end.d === null) return "Not sure: a defender close by was lost";
+  // Walk back from the first touch to the last real change. Anything under 0.15 s is wobble, not a change.
+  const free = end.d >= FREE; let k = h.length - 1;
+  for (let i = k; i >= 0 && h[i].d !== null; i--) if ((h[i].d >= FREE) === free) { if (h[k].s - h[i].s < .15 || k - i === 1) k = i; else break; }
+  const from = h[k].s, blind = k > 0 && h[k - 1].d === null, t = (L - from).toFixed(1);
+  if (k === 0) return free ? "Free the whole time" : "Never free";
+  if (L - from < .15) return free ? "Free only as the ball arrived" : "Free until just before the touch";
+  if (blind) return free ? `Free for at least the last ${t} s` : `Not free in the last ${t} s`;
+  return free ? `Free for the last ${t} s` : `Free until ${t} s before the touch`;
+}
+let spaces = [], focus = null, chart = null;                  // what the line chart shows, whose line is picked out, and its scales
+function drawSpace(at = null) {
+  const svg = $("#line"), W = svg.clientWidth, H = 190;
+  $("#over").hidden = !spaces.length; if (!spaces.length) return;
+  if (!svg.clientWidth) return;
+  const L = length(), top = Math.min(10, Math.max(5, Math.ceil(Math.max(...spaces.flatMap(q => q.h.map(v => v.d || 0)))))), l = 42, r = 52, t = 10, b = 24;
+  const x = s => l + (W - l - r) * s / L, y = d => t + (H - t - b) * (1 - Math.min(d, top) / top), word = (str, a) => { const e = el("text", a); e.textContent = str; return e; };
+  chart = {x, y, L, l, r, W};
+  const who = spaces.find(q => q.p === hot) || spaces.find(q => q.p === focus) || [...spaces].sort((p, q) => (last(q) >= FREE) - (last(p) >= FREE) || p.out - q.out)[0], out = [], c = COL[$("#att").value];
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  for (const d of [0, 5, 10].filter(d => d <= top)) out.push(el("line", {class: "grid", x1: l, x2: W - r, y1: y(d), y2: y(d)}), word(`${d} m`, {x: l - 7, y: y(d) + 4, "text-anchor": "end"}));
+  out.push(el("line", {class: "limit", x1: l, x2: W - r, y1: y(FREE), y2: y(FREE)}), word("2.5 m", {x: l - 7, y: y(FREE) + 4, "text-anchor": "end"}));
+  out.push(word("Kick", {x: l, y: H - 6}), word("First touch", {x: W - r, y: H - 6, "text-anchor": "end"}));
+  out.push(el("line", {id: "head", class: "head", y1: t, y2: H - b}));
+  const path = h => { let pen = false; return h.map(v => { if (v.d === null) { pen = false; return ""; } const s = `${pen ? "L" : "M"}${x(v.s).toFixed(1)} ${y(v.d).toFixed(1)}`; pen = true; return s; }).join(""); };
+  for (const q of [...spaces.filter(q => q !== who), who]) out.push(el("path", {d: path(q.h), fill: "none", stroke: c, "stroke-width": q === who ? 2.5 : 1.5, "stroke-opacity": q === who ? 1 : .3, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+  const tip = [...who.h].reverse().find(v => v.d !== null);
+  if (tip) out.push(el("circle", {cx: x(tip.s), cy: y(tip.d), r: 4.5, fill: c, stroke: "#fff", "stroke-width": 2}), word(`${tip.d.toFixed(1)} m`, {class: "now", x: x(tip.s) + 9, y: y(tip.d) + 5}));
+  const v = at && who.h[Math.round(at.s / L * STEPS)];
+  if (v) { out.push(el("line", {class: "cross", x1: x(v.s), x2: x(v.s), y1: t, y2: H - b})); if (v.d !== null) out.push(el("circle", {cx: x(v.s), cy: y(v.d), r: 4.5, fill: "#fff", stroke: c, "stroke-width": 2.5})); }
+  svg.replaceChildren(...out); head();
+  $("#overtext").textContent = v ? `${who.name}: ${v.d === null ? "not known" : v.d.toFixed(1) + " m"}, ${v.s.toFixed(2)} s after the kick. Click to see that moment.` : `${who.name}. ${story(who.h)}.`;
+}
+function head() {                                             // the moment on screen, when it is between the kick and the first touch
+  const e = $("#head"), s = tau(); if (!e || !chart) return;
+  const on = s >= -.02 && s <= chart.L + .02; e.style.display = on ? "" : "none";
+  if (on) { const u = chart.x(Math.max(0, Math.min(chart.L, s))); e.setAttribute("x1", u); e.setAttribute("x2", u); }
+}
+const last = q => q.h[q.h.length - 1].d ?? 0;
+const moment = e => { const u = e.clientX - $("#line").getBoundingClientRect().left; return {s: Math.max(0, Math.min(chart.L, (u - chart.l) / (chart.W - chart.l - chart.r) * chart.L))}; };
+$("#line").onpointermove = e => {
+  if (!chart) return; const at = moment(e), i = Math.round(at.s / chart.L * STEPS), v = e.clientY - $("#line").getBoundingClientRect().top;
+  const close = spaces.filter(q => q.h[i].d !== null).map(q => [Math.abs(chart.y(q.h[i].d) - v), q.p]).sort((a, b) => a[0] - b[0])[0];
+  if (close && close[1] !== hot) { hot = close[1]; draw(); }
+  drawSpace(at);
+};
+$("#line").onpointerleave = () => { hot = null; drawSpace(); draw(); };
+$("#line").onclick = e => { if (!chart) return; stop(); if (hot) focus = hot; seek(kick + moment(e).s); };
 const spot = q => {
   const near = (q.y < 0) === ($("#side").value === "L"), y = Math.abs(q.y);
   if (q.x > 16.5) return "edge of the box";
@@ -229,23 +300,25 @@ function result() {
     if (ok) ok.onclick = () => { settle(k)(); flags(); if (openId) say("Save the corner to keep that."); };
     return make("li", {}, [make("span", {textContent: why + (blind ? " The clip isn't saved, so it has to be loaded again to check this." : "")}), make("span", {className: "acts"}, [...(blind ? [] : [b]), ...(ok ? [ok] : [])])]);
   }));
-  const at = $("#att").value, all = players.length ? gaps().sort((p, q) => q.d - p.d) : [], free = all.filter(q => q.d >= FREE);
+  const at = $("#att").value, all = players.length ? gaps().sort((p, q) => q.d - p.d) : [], free = all.filter(isFree), maybe = all.filter(q => !q.sure).length;
   summary(all, free);
   const guess = ["kick", "contact", "attacking"].some(k => unsure.includes(k)) ? "Going by the best guess so far, " : "", cap = t => t[0].toUpperCase() + t.slice(1);
   $("#sum").textContent = !players.length ? (list.length ? "Everything else follows once this is settled." : "Load a clip and the kick, the first touch, both teams and every run are worked out for you.")
     : !players.some(p => p.end) ? "There are no runs yet, so who had space at the first touch isn't known. Draw them on the Runs tab."
     : !all.length ? "Set the teams to see who had space."
-    : free.length ? `${guess}${free.length} of ${all.length} attackers in the box had ${FREE} m or more to the nearest defender when the ball arrived.` : cap(`${guess}every attacker in the box had a defender within ${FREE} m when the ball arrived.`);
-  const max = Math.max(6, ...all.map(q => q.d)); hot = null;
+    : free.length || maybe ? cap(`${guess}${free.length} of ${all.length} attackers in the box had ${FREE} m or more to the nearest defender when the ball arrived.${maybe ? ` ${maybe} more may have, but a defender close by was lost from view.` : ""}`) : cap(`${guess}every attacker in the box had a defender within ${FREE} m when the ball arrived.`);
+  const max = Math.max(6, ...all.map(q => q.d)); hot = null; spaces = [];
   $("#gapnote").hidden = !all.length; $("#gaps").style.setProperty("--line", 100 * FREE / max + "%");
-  $("#gaps").replaceChildren(...all.map(({a, d}) => {
-    const bar = make("span", {className: "bar"}, [make("i")]), place = `${spot(a)}, ${Math.max(0, a.x).toFixed(0)}\u00a0m\u00a0out`;
+  $("#gaps").replaceChildren(...all.map(({a, d, sure}) => {
+    const bar = make("span", {className: "bar"}, [make("i")]), place = `${spot(a)}, ${Math.max(0, a.x).toFixed(0)}\u00a0m\u00a0out`, h = history(a.p), name = a.p.label ? `${a.p.label}, ${place}` : cap(place);
+    if (h.some(v => v.d !== null)) spaces.push({p: a.p, h, name, out: Math.hypot(a.x, a.y)});
     bar.firstChild.style.width = 100 * d / max + "%"; bar.firstChild.style.background = COL[at];
-    const b = make("button", {className: d >= FREE ? "free" : "", title: "Show on the board"}, [make("span", {className: "place", textContent: a.p.label ? `${a.p.label}, ${place}` : cap(place)}), bar, make("b", {textContent: `${d.toFixed(1)} m`})]);
-    b.onclick = () => { stop(); seek(contact); pick(players.indexOf(a.p)); };
-    b.onpointerenter = b.onfocus = () => { hot = a.p; draw(); }; b.onpointerleave = b.onblur = () => { hot = null; draw(); };
+    const b = make("button", {className: d >= FREE && sure ? "free" : "", title: "Show on the board"}, [make("span", {className: "place", textContent: name}, [make("small", {textContent: story(h)})]), bar, make("b", {textContent: `${d.toFixed(1)} m`})]);
+    b.onclick = () => { focus = a.p; stop(); seek(contact); pick(players.indexOf(a.p)); drawSpace(); };
+    b.onpointerenter = b.onfocus = () => { hot = a.p; draw(); drawSpace(); }; b.onpointerleave = b.onblur = () => { hot = null; draw(); drawSpace(); };
     return make("li", {}, [b]);
   }));
+  drawSpace();
 }
 
 /* ---------- editing, shared by the footage and the board ---------- */
@@ -384,6 +457,7 @@ function seek(t) {
   const end = clip ? clip.seconds : finish; now = Math.max(0, Math.min(end, t));
   $("#t").value = now; $("#tv").textContent = `${(clip ? now : tau()).toFixed(2)} s`;
   if (clip && !playing) { want = frameAt(now); show(); }
+  head();
   draw();
 }
 function flags() {
@@ -399,7 +473,7 @@ function flags() {
   // The last two names need about 190 pixels side by side. With less, the end goes on a line of its own.
   $("#flags").classList.toggle("tight", !!over.length && (finish - contact) / max * $("#t").clientWidth < 190);
 }
-addEventListener("resize", flags);
+addEventListener("resize", () => { flags(); drawSpace(); });
 $("#t").oninput = () => { stop(); seek(+$("#t").value); };
 $("#back").onclick = () => { stop(); seek(clip.times[Math.max(0, frameAt(now) - 1)]); };
 $("#fwd").onclick = () => { stop(); seek(clip.times[Math.min(clip.times.length - 1, frameAt(now) + 1)]); };
