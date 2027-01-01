@@ -6,7 +6,7 @@ from html import escape
 from .pitch import LINES
 from .routines import ZONES, group, tendencies, typical, zone
 
-ATT, DEF, OTHER, BALL = "#d9530f", "#1f4fd8", "#66756e", "#14251f"
+ATT, DEF, OTHER, BALL = "#d9530f", "#1f4fd8", "#66727f", "#101b2d"
 S, W, D = 10, 60, 27  # pixels per metre, metres across, metres deep
 
 
@@ -22,15 +22,15 @@ def svg(corner) -> str:
     for n, c in (("a", ATT), ("d", DEF), ("b", BALL), ("o", OTHER)):
         o.append(f'<marker id="{n}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" '
                  f'markerHeight="5" orient="auto"><path d="M0 0L8 4L0 8z" fill="{c}"/></marker>')
-    o.append(f'</defs><rect width="{W*S}" height="{(D+3)*S}" fill="#f4f7f2"/>')
+    o.append(f'</defs><rect width="{W*S}" height="{(D+3)*S}" fill="#f7f9fb"/>')
     for line in LINES:
         pts = " ".join("%.1f,%.1f" % _p(*q) for q in line)
-        o.append(f'<polyline points="{pts}" fill="none" stroke="#9aa894" stroke-width="2"/>')
+        o.append(f'<polyline points="{pts}" fill="none" stroke="#a3aebc" stroke-width="2"/>')
     (gx, gy), (hx, _) = _p(0, -3.66), _p(0, 3.66)
     o.append(f'<rect x="{gx:.1f}" y="{gy-20:.1f}" width="{hx-gx:.1f}" height="20" fill="none" '
-             'stroke="#55604f" stroke-width="3"/>')
+             'stroke="#536074" stroke-width="3"/>')
     sx, sy = _p(11, 0)
-    o.append(f'<circle cx="{sx}" cy="{sy}" r="2.5" fill="#9aa894"/>')
+    o.append(f'<circle cx="{sx}" cy="{sy}" r="2.5" fill="#a3aebc"/>')
     dl = corner.get("delivery")
     if dl:
         x0 = 3 if corner["side"] == "L" else W * S - 3
@@ -52,7 +52,7 @@ def svg(corner) -> str:
         o.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="7" fill="{c}" stroke="#fff" stroke-width="1.5"/>')
         if p.get("label"):
             o.append(f'<text x="{x:.1f}" y="{y+18:.1f}" font-size="11" text-anchor="middle" '
-                     f'fill="#111827">{escape(str(p["label"])[:12])}</text>')
+                     f'fill="#101b2d">{escape(str(p["label"])[:12])}</text>')
     return "".join(o) + "</svg>"
 
 
@@ -67,6 +67,10 @@ def report(corners, team="", note="", source="") -> str:
             extra = ", ".join(f"{a} {n}" for d in ("swing", "outcome") for a, n in s[d].items())
             side.append(f"<p><b>From the {name} ({s['seen']} seen):</b> {escape(z)}"
                         + (f". {escape(extra)}" if extra else "") + "</p>")
+    # Counts and patterns below include guesses nobody has confirmed, so say how many.
+    k = sum(bool(c.get("unsure")) for c in corners)
+    if k:
+        side.append(f'<p class="check">{k} of {len(corners)} still {"has" if k == 1 else "have"} things to check, so this may change.</p>')
     cards = []
     for i, g in enumerate(group(corners)[:4], 1):
         c = typical(corners, g)
@@ -77,11 +81,16 @@ def report(corners, team="", note="", source="") -> str:
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,"><title>{escape(team)} corners</title><style>
-body{{font:15px/1.5 system-ui,sans-serif;color:#111827;max-width:820px;margin:24px auto;padding:0 16px}}
-h1{{font-size:24px;margin:0}}.src{{color:#4b5563;margin:2px 0 16px}}
-.g{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}}
-figure{{margin:0;break-inside:avoid}}svg{{width:100%;display:block;border-radius:6px}}
-figcaption{{margin-top:6px}}.key span{{margin-right:14px}}.note{{border-top:1px solid #d1d5db;margin-top:16px;padding-top:8px}}
+@font-face{{font-family:Barlow;font-weight:400;src:url(/static/fonts/barlow-latin-400-normal.woff2) format("woff2")}}
+@font-face{{font-family:Barlow;font-weight:600;src:url(/static/fonts/barlow-latin-600-normal.woff2) format("woff2")}}
+@font-face{{font-family:"Barlow Condensed";font-weight:600;src:url(/static/fonts/barlow-condensed-latin-600-normal.woff2) format("woff2")}}
+body{{font:15px/1.5 Barlow,system-ui,sans-serif;color:#101b2d;max-width:860px;margin:32px auto;padding:0 16px}}
+b{{font-weight:600}}h1{{font:600 34px/1.1 "Barlow Condensed",Barlow,system-ui,sans-serif;margin:0}}
+.src{{color:#536074;margin:4px 0 16px;padding-bottom:14px;border-bottom:3px solid #101b2d}}
+.check{{background:#fff3d1;color:#7a4b00;padding:8px 12px}}
+.g{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px;margin-top:20px}}
+figure{{margin:0;break-inside:avoid}}svg{{width:100%;display:block;border:1px solid #dce1e8;-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+figcaption{{margin-top:8px}}.key{{margin-top:16px}}.key span{{margin-right:14px}}.note{{border-top:1px solid #dce1e8;margin-top:16px;padding-top:12px}}
 @media print{{body{{margin:0;max-width:none}}}}</style>
 <h1>{escape(team) or 'Team'}: attacking corners</h1>
 <p class="src">Based on {len(corners)} corner{'s' if len(corners) != 1 else ''}{': ' + escape(source) if source else ''}</p>

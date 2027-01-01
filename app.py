@@ -62,6 +62,8 @@ class Corner(BaseModel):
     outcome: str = ""
     notes: str = ""
     match: str = ""
+    # What the tracker was unsure of and nobody has settled, so a guess still shows as one later.
+    unsure: list[Literal["markings", "kick", "contact", "side", "attacking", "delivery"]] = Field(default_factory=list)
     # What the detector said before you corrected it, for measuring it later.
     detected: list[dict] = Field(default_factory=list)
 
