@@ -13,7 +13,7 @@ python -m cornertracker.detect    # downloads the detection model once, 36 MB
 python app.py                     # then open http://127.0.0.1:8000
 ```
 
-**Load a clip** and wait. Then press play to watch the footage and the board together. The *Result* tab charts how far each attacker in the box was from the nearest defender at the first touch, with a line at 2.5 m. On the board, everyone past that line gets a circle drawn to scale with no defender inside it. Any number that rests on something the tracker was unsure of is tagged *to check*, and keeps the tag when the corner is saved until you change it or confirm it.
+**Load a clip** and wait. Then press play to watch the footage and the board together. The *Result* tab charts how far each attacker in the box was from the nearest defender at the first touch, with a line at 2.5 m. A line chart under it shows the same distance from the kick to the first touch, so you can see when someone got free. Hover to read a moment, click to go to it. If a defender who was lost from view could have been inside 2.5 m, the line breaks off and the attacker is not counted as free. On the board, everyone past that line gets a circle drawn to scale with no defender inside it. Any number that rests on something the tracker was unsure of is tagged *to check*, and keeps the tag when the corner is saved until you change it or confirm it.
 
 Clips work best when they are one continuous shot from the main camera, start a second or two before the kick, and show the penalty box lines. Phone screen recordings are fine: black bars, title cards, cuts and other footage around the corner are dealt with. Only the first 20 seconds are used.
 
@@ -24,7 +24,7 @@ If something is wrong, the other tabs are for fixing it:
 - **Runs.** Drag from a player to where they ended up.
 - **Delivery.** Click where the ball was first touched.
 - **Kick is here / First touch is here** under the footage move those moments and follow the players again.
-- **Play is over here** sets where the replay stops. The tracker cannot tell a goal or a clearance, so until you press it, it follows the players for 5 seconds after the first touch, or until the camera shot ends, and calls that point *Tracking ends*.
+- **Play is over here** sets where the replay stops. The tracker cannot tell a goal or a clearance, so until you press it, it follows the players for 1.5 seconds after the first touch, or until the camera shot ends, and calls that point *Tracking ends*. That is a typical length, not a reading of the play. Going by eye on nine real corners, play was over 0.6 to 1.7 seconds after the touch on eight of them. The ninth was a scramble that lasted about 3.5 seconds, so it stops too early there. Move to a later moment and press the button to follow for longer.
 
 The menu beside them plays either the corner or the whole clip. *Hide players* takes the dots off the footage.
 
@@ -123,6 +123,7 @@ The public images are [football-field-detection](https://universe.roboflow.com/r
 - What happens after the first touch is only for watching back. It is not used for teams, space or routines, and it has not been checked against real clips.
 - A ball in the air cannot be placed on the ground from one camera, so the delivery is put at the feet of whoever it reached.
 - Positions can be half a metre out or more, so a gap of less than 2.5 m is not called free.
+- A defender the tracker never saw makes an attacker look freer than they were. The space chart has not been checked against true positions.
 - If the taker or the ball is out of the picture, it asks for the side and the kick.
 - The camera must stay in one place and may only turn and zoom. Only the longest shot in a clip is used.
 - A player's position is taken from the bottom of their box, so hidden feet cause errors.

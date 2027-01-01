@@ -68,7 +68,11 @@
         <div id="ask" hidden><h3>Please check</h3><ul id="asks"></ul></div>
         <p id="sum">Load a clip and the kick, the first touch, both teams and every run are worked out for you.</p>
         <ul id="gaps"></ul>
-        <p id="gapnote" hidden>Distance to the nearest defender. The marked line is 2.5 m: positions can be half a metre out, so anything shorter is not called free.</p>
+        <figure id="over" hidden>
+          <figcaption><h3>Space from the kick to the first touch</h3><p id="overtext"></p></figcaption>
+          <svg id="line" role="img" aria-label="Each attacker's distance to the nearest defender over time. The list above says the same in words."></svg>
+        </figure>
+        <p id="gapnote" hidden>Distance to the nearest defender. The marked line is 2.5 m: positions can be half a metre out, so anything shorter is not called free. A line breaks off where a defender lost from view could have been closer than that. If the tracker never saw a defender at all, the space looks bigger than it was.</p>
       </div>
       <div data-p="mark" hidden>
         <h2>Match the pitch to the picture</h2>

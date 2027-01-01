@@ -24,7 +24,8 @@ from cornertracker.track import follow, stitch
 ROOT = Path(__file__).parent
 DATA = ROOT / "data"
 STORE = DATA / "corners.json"
-AFTER = 5.0  # seconds to keep following after the first touch, unless the shot ends or you say when
+AFTER = 1.5  # seconds to keep following after the first touch, unless the shot ends or you say when.
+             # On nine real corners play was over 0.6 to 1.7 s after it, and once 3.5 s.
 FPS = 6  # frames per second used for tracking, more when the ball is touched early
 app = FastAPI(title="Corner kick tracker")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
@@ -278,7 +279,7 @@ def run_auto(c, net, body, hand, job) -> dict:
             unsure.append("contact")
         contact = kick + 1.4 if contact is None else contact
     contact = float(np.clip(contact, kick + .3, max(z, kick + .3)))
-    # Nothing here can tell a goal or a clearance, so follow on for a while and let the page say when play ended.
+    # Nothing here can tell a goal or a clearance, so follow on for as long as most corners last and let the page say when play ended.
     finish = float(np.clip(contact + AFTER if body.end is None else min(body.end, contact + 15), contact, max(z, contact)))
     job.update(doing="Following the players", progress=.7)
     at = lambda t: shot.maps[int(np.clip(c.at(t) - shot.first, 0, len(shot.maps) - 1))]
