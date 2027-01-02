@@ -160,8 +160,9 @@ def _alike(a, kits):
 class Kits:
     """Both teams' kits, learned from every run in the clip."""
 
-    def __init__(self, kits, typical):
+    def __init__(self, kits, typical, second=None):
         self.kits, self.typical = kits, typical
+        self.second = second    # the same two kits learned another way, to check a reading against
 
     @classmethod
     def sort(cls, runs) -> "tuple[Kits | None, list[str]]":

@@ -214,12 +214,18 @@ def attacking(clip, shot, spot, kick, detector, kits, players):
     one = [t for t, _ in (kits.judge([k]) for k in seen) if t]   # frames where a kit could be made out
     if len(one) >= 3:
         team, gap = kits.judge(seen)
+        if kits.second:      # kits learned from a muddled crowd can be wrong, so both sets must agree
+            other, lead = kits.second.judge(seen)
+            gap = min(gap, lead) if other == team else 0
         if team and (gap > .15 or gap > .05 and one.count(team) >= max(5, .8 * len(one))):
             return team, True
+        if gap <= .05:       # too close to favour either
+            team = None
     else:                        # a glimpse may be a defender or someone in the crowd
         team = None
-    # Otherwise guess: defenders tend to stand nearer their own goal.
-    x = {k: [p["x"] for p in players if p["team"] == k and p["x"] < 18 and not p.get("taker")] for k in "AB"}
+    # Otherwise guess: defenders tend to stand nearer their own goal. Compare them as they
+    # stood at the kick, since a player first seen later has already run in.
+    x = {k: [p["x"] for p in players if p["team"] == k and p["x"] < 18 and not p.get("taker") and p["path"][0][0] < .3] for k in "AB"}
     if min(map(len, x.values())) < 2:
         return team, False
     return team or max("AB", key=lambda k: np.median(x[k])), False

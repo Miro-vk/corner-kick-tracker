@@ -26,7 +26,8 @@ DATA = ROOT / "data"
 STORE = DATA / "corners.json"
 AFTER = 1.5  # seconds to keep following after the first touch, unless the shot ends or you say when.
              # On nine real corners play was over 0.6 to 1.7 s after it, and once 3.5 s.
-FPS = 6  # frames per second used for tracking, more when the ball is touched early
+FPS = 12  # frames per second followed from kick to first touch: fewer lose players who are only glimpsed in a crowd
+AFTER_FPS = 6  # and after it, for the replay only
 app = FastAPI(title="Corner kick tracker")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 _lock = threading.Lock()
@@ -356,11 +357,11 @@ def run_track(c, net, m, kick, contact, job, at=None, finish=None) -> dict:
     """
     length = contact - kick
     first, last = c.at(kick), c.at(contact)
-    want = np.arange(0, length, 1 / max(FPS, min(12, 12 / length)))
+    want = np.arange(0, length, 1 / FPS)
     use = sorted({c.at(kick + t) for t in want} | {first, last})
     mark = len(use)
     if finish is not None and at:
-        use += sorted({i for t in np.arange(contact, finish + 1e-6, 1 / FPS) if (i := c.at(t)) > last} | ({c.at(finish)} - set(range(last + 1))))
+        use += sorted({i for t in np.arange(contact, finish + 1e-6, 1 / AFTER_FPS) if (i := c.at(t)) > last} | ({c.at(finish)} - set(range(last + 1))))
     whole = c.times[use[-1]] - c.times[first] or length
     frames = ((c.times[i] - c.times[first], c[i]) for i in use)
     tr, maps = follow(frames, m, net, progress=lambda t: job.update(progress=min(t / whole, 1)),

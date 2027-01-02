@@ -24,6 +24,9 @@ ACCEL = 5.0      # m/s^2, how sharply players change speed
 GATE = 13.8      # chi-square, 2 degrees of freedom, 99.9%
 NEVER = 1e6
 CLEAR = .1       # how far a sighting must lean to one kit, allowing for anyone in the way, to rule out the other team
+SHARED = .17     # seconds over which one sighting repeats the last one's mistake
+NEW = 5          # a run with fewer sightings than this is still unproven
+FAINT = .35      # detector score that can start a run once the kits are known, .45 before that
 
 
 @dataclass
@@ -114,11 +117,16 @@ class Tracker:
         self.done: list[Track] = []
         self.kits = None                    # both teams' kits, known once runs() is called
         self.early: Tracker | None = None
+        self.last = None                    # time of the frame before
 
     def update(self, t, xy, teams, scores, cov=None, boxes=None, looks=None):
         xy, scores = np.asarray(xy, float).reshape(-1, 2), np.asarray(scores, float)
         cov = np.tile(np.eye(2) * .04, (len(xy), 1, 1)) if cov is None else np.asarray(cov)
         cov = cov + np.eye(2) * .15**2  # feet are never exactly under the player
+        # Frames close together see the same blur or the same half-hidden body, so they
+        # agree with each other more than they are right. Count each for less.
+        self.less = 1 if self.last is None else max(1, SHARED / max(t - self.last, 1e-3))
+        cov, self.last = cov * self.less, t
         sure = [0.0] * len(xy)
         if self.known and looks:
             judged = [self.known.judge([k]) for k in looks]
@@ -127,7 +135,11 @@ class Tracker:
         obs = [(xy[i], cov[i], (teams[i], sure[i]), boxes[i] if boxes is not None else None, looks[i] if looks else None) for i in range(len(xy))]
         self.done += [k for k in self.live if t - k.t[-1] > self.patience]
         self.live = [k for k in self.live if t - k.t[-1] <= self.patience]
-        left = self._match(t, self.live, [i for i in range(len(obs)) if scores[i] >= self.high], obs)
+        # Established players choose first, so a second box on one of them cannot start
+        # a new run and then take the player over.
+        left = [i for i in range(len(obs)) if scores[i] >= self.high]
+        for some in ([k for k in self.live if len(k.t) >= NEW], [k for k in self.live if len(k.t) < NEW]):
+            left = self._match(t, some, left, obs)
         rest = [k for k in self.live if k.t[-1] < t]
         self._match(t, rest, [i for i in range(len(obs)) if scores[i] < self.high], obs)
         for i in left:
@@ -153,7 +165,7 @@ class Tracker:
                 z, R, (team, sure), box, look = obs[i]
                 d, S = z - s[:2], P[:2, :2] + R
                 m = d @ np.linalg.solve(S, d)
-                if m > GATE or np.linalg.norm(z - k.z[-1]) > reach + 2 * np.sqrt(np.trace(R)):
+                if m > GATE or np.linalg.norm(z - k.z[-1]) > reach + 2 * np.sqrt(np.trace(R) / self.less):
                     continue
                 # The usual likelihood cost. The log term stops a lost, very
                 # uncertain track from stealing someone else's detection.
@@ -183,9 +195,12 @@ class Tracker:
             if self.known:
                 # Keep the first pass's letters, and its kits: they were learned from messier
                 # runs, which makes them better at reading a small, blurred corner taker.
-                if self.kits and self.kits.swapped(self.known):
+                # This pass's own are kept too, as a second opinion on that taker.
+                own = self.kits
+                if own and own.swapped(self.known):
                     names = [{"A": "B", "B": "A"}.get(n, n) for n in names]
-                self.kits = self.kits and self.known
+                    own = Kits(own.kits[::-1], own.typical[::-1])
+                self.kits = own and Kits(self.known.kits, self.known.typical, own)
             for k, name in zip(ks, names):
                 k.side = name if self.kits else None
         return ks
@@ -272,7 +287,8 @@ def again(tr, sightings, mark=None):
     kits.runs()
     if kits.kits is None:
         return tr
-    new = Tracker(known=kits.kits)
+    # The kits also make a faint sighting easier to trust, so it can start a run sooner.
+    new = Tracker(high=FAINT, known=kits.kits)
     for n, s in enumerate(sightings):
         new.update(*s)
         if mark == n + 1:

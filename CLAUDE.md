@@ -13,7 +13,7 @@ Miro is a second-year computer engineering student. This is a portfolio piece, a
 - **Never commit footage, model weights or anything in `data/`.** The repo is public and the clips belong to clubs and broadcasters. `.gitignore` covers this, but check `git status` before each commit. `samples/university-attack.mp4` is the one allowed video.
 - **It should work with no input.** When it is not sure it must ask (the `unsure` list in the result), never present a guess as certain. A wrong answer shown as certain is the worst kind of bug here.
 - **Report results honestly in the README**, including failures. Say which clips a method was tuned on.
-- Run `python -m pytest -q` before pushing (about 5 minutes, 84 tests). Do not judge it by the last line of a pipe: use `set -o pipefail`.
+- Run `python -m pytest -q` before pushing (about 5 minutes, 87 tests). Do not judge it by the last line of a pipe: use `set -o pipefail`.
 - Check a change on real clips as well. The simulated corners are kinder than real football.
 - No force pushes.
 
@@ -60,7 +60,7 @@ Last full check with `check_clips.py` (31 December 2026): 5 of 128 matched playe
 
 ## Known problems
 
-- Crowded goalmouths: players are missed or given the wrong team. On Carlisle several blue players in the goalmouth are put on the white team, and the referee is taken for a player.
+- Crowded goalmouths: players are missed (18 of 179 at the first touch over 13 clips, by eye), doubled or given the wrong team. On Carlisle several blue players in the goalmouth are put on the white team, and the referee is taken for a player.
 - Goalkeepers are sometimes counted as outfield players.
 - When the taker cannot be seen, the attacking team is a guess from who stands nearer goal. It is wrong on South Shields and Southport v Merthyr, and asks on both.
 - An all-black referee can pass for a player in black and white hoops.
@@ -75,7 +75,7 @@ Last full check with `check_clips.py` (31 December 2026): 5 of 128 matched playe
 ## Next steps, in order
 
 1. Read Veo footage. Miro is to collect two or three more normal corners filmed this way.
-2. Players missed in crowded goalmouths, and pale green shirts taken for grass (Wolves).
+2. Doubled markers in the goalmouth (36 over 13 clips at the first touch), and pale green shirts taken for grass (Wolves).
 3. Make the routines page useful on the nine Arsenal corners, then try it on another team.
 4. Run a fair test on small-ground clips: freeze the code, run new clips once, and write down the result before fixing anything.
 
@@ -84,6 +84,9 @@ Last full check with `check_clips.py` (31 December 2026): 5 of 128 matched playe
 - **The trained model on its own.** It scored 100% on images like its training set, then found nothing on one real clip and was about 16 m out on another while 98% confident. It is only used as a hint.
 - **Playing the clip with a `<video>`.** In Miro's browser the picture stood still while its clock ran on, so the dots moved without the players. The page now plays the stored frames and uses the time of the one on screen.
 - **Finding the end of play from the ball.** Running the ball detector around the goal after the first touch: on Newcastle it never found the match ball, elsewhere it found spare balls beside the pitch, or the ball in the net more than a second late.
+- **Finding more players by changing the detector.** Smaller tiles, or keeping boxes that overlap more, mostly added false and doubled markers.
+- **Following at 12 frames a second with nothing else changed.** It found more players on the Arsenal clips but lost more on the bundled one: the tracker took near-identical frames as fresh evidence. `SHARED` in `track.py` corrects for that, and established players now choose sightings first (`NEW`).
+- **Refusing a new run for a box mostly inside another.** It stops doubles but hides real players in a crowd.
 - **Reading the corner taker with the second pass's kits.** They are learned from cleaner runs, so they fit a small, blurred taker worse: Bayern and Villa got the wrong attacking team. `runs` keeps the first pass's kits for this.
 - **Average shirt colour for teams.** Stripes average to a grey nobody wears.
 - **Learning the teams from the first few frames.** Too few players are clear of each other. That quick version is still used inside the tracker, to keep crossing players apart.

@@ -114,6 +114,30 @@ Seven of the older clips have team labels here. Five score the same as before, a
 
 The side, kick, first touch, attacking team and questions asked came out the same as before on all 19 clips it was run on. Where the ball landed moved by up to about a metre on some, because it is taken from the player who reached it.
 
+**Fixing the missed players.** The table above only counts players the detector saw. So every player visible in the goalmouth at the first touch was marked by eye, in the nine Arsenal clips and the four older ones, 179 in all. The real number missed was 31.
+
+Four changes brought that down:
+
+- Players are followed at 12 frames a second instead of about 7. Someone hidden in a crowd is often only in view for a moment.
+- Once the kits are known, a fainter sighting is enough to start following someone.
+- Frames close together tend to repeat the same mistake, such as a half-hidden body, so each one now counts for less.
+- Established players get first pick of the sightings. Before, a second box on one player could start a new run and take the player over.
+
+| | Before | After |
+|---|---|---|
+| Not followed at the first touch (of 179) | 31 | 18 |
+| Attackers among them (of 72) | 13 | 7 |
+| Wrong team at the first touch | 10 | 9 |
+| Extra markers in the goalmouth, mostly doubles | 27 | 36 |
+| Wrong team, all five moments (of 813) | 19 | 15 |
+| Not followed, all five moments | 54 | 61 |
+
+**It is not better everywhere.** There are more doubled markers, and slightly more players are lost at the earlier moments. Nearly all the gain at the first touch is on the nine Arsenal clips, which the settings were picked on (23 to 12). The four older clips only went from 8 to 6, and they were looked at too, so new clips may gain little. Attackers called free who were really marked went from 3 to 5. Players completely hidden behind others are still missed, three of them on Portsmouth, which is the worst. "Not followed" is higher here than in the table above because a sighting can now only count for one player.
+
+Changing the detector itself (smaller tiles, keeping more overlapping boxes) was tried and mostly added false markers.
+
+*Work in progress: the check of every clip through the whole app, and the full test run, are not finished for this version.*
+
 Known weak spots are paint too faint to see, players packed in front of the goal, short corners, and takers hidden behind a defender, as in the South Shields clip.
 
 **Teams.** Every tracked player in the eight clips the tracker can read was labelled by eye, 143 in all. Seven were left out because the run mixes two players or cannot be told. Of the other 136:
@@ -127,7 +151,7 @@ Three of the last four are goalkeepers counted as outfield players. The settings
 
 The runs in those clips have **not** been checked against true positions, only by watching them back. Expect swaps and missing players in a crowded six-yard box.
 
-**One clip with known positions.** `samples/university-attack.mp4` is 3.8 seconds of open play with seven players marked by eye at three moments. Usually 5 or 6 of the 7 runs stay within 1.5 m, and it ranges from 4 to 7 depending on which frames are sampled. It is not a corner, so the automatic steps do not apply to it.
+**One clip with known positions.** `samples/university-attack.mp4` is 3.8 seconds of open play with seven players marked by eye at three moments. Six of the 7 runs stay within 1.5 m at eight of the nine frame rates tried from 5 to 15 a second, and 5 at the other, which is the 12 the app uses. The seventh player is too far from the box for the app to follow. It is not a corner, so the automatic steps do not apply to it.
 
 **Simulated corners.** `python -m pytest -s` runs 20 trials with 12% missed detections, plus tests of each step. The simulation is kinder than real football.
 

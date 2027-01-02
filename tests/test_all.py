@@ -126,7 +126,7 @@ def test_real_footage(tmp_path, monkeypatch):
     truth = json.loads((root / "university-attack.json").read_text())
     clip.prepare(root / "university-attack.mp4", tmp_path / "u")
     c, net, marks, scores = clip.Clip(tmp_path / "u"), detect.Detector(), pitch.fit(truth["markings"]), []
-    for fps in (5, 6, 8):
+    for fps in (10, 12, 15):
         monkeypatch.setattr(web, "FPS", fps)
         out = web.run_track(c, net, marks, 0, 3.76, {})
         runs = [np.array(p["path"]) for p in out["players"]]
@@ -138,7 +138,7 @@ def test_real_footage(tmp_path, monkeypatch):
                       for t, q in at.items())
             good += err < 1.5 and r[-1, 0] > 3.4
         scores.append(int(good))
-    print("\nreal clip: %s of %d right at 5, 6 and 8 frames a second" % (scores, len(truth["players"])))
+    print("\nreal clip: %s of %d right at 10, 12 and 15 frames a second" % (scores, len(truth["players"])))
     assert np.median(scores) >= 5
 
 
@@ -398,6 +398,65 @@ def test_a_hidden_player_does_not_hand_their_marker_to_an_opponent():
     assert all(flipped[k.id] == {"A": "B", "B": "A"}[k.team] for k in runs)
 
 
+def test_a_player_only_faintly_seen_is_still_followed():
+    """Half hidden in a crowd, a player may never score high enough to start a run on the first pass."""
+    rng = np.random.default_rng(3)
+    log = []
+    for n in range(10):
+        seen = [((4 + 3 * i, 12), "stripes", .9) for i in range(5)] + [((4 + 3 * i, -12), "pink", .9) for i in range(5)]
+        seen.append(((5, 0), "pink", .4))
+        xy, kits, scores = zip(*seen)
+        looks = [teams.look(_person(KITS[k], rng), (20, 15, 60, 115)) for k in kits]
+        log.append((n / 12, np.array(xy, float), ["other"] * len(xy), scores, None, None, looks))
+    rough = track.Tracker()
+    for s in log:
+        rough.update(*s)
+    assert len(rough.runs()) == 10
+    runs = track.again(rough, log).runs()
+    faint = [k for k in runs if abs(k.z[0][1]) < 5]
+    assert len(runs) == 11 and len(faint) == 1
+    assert faint[0].team == next(k.team for k in runs if k.z[0][1] < -5)
+
+
+def test_a_second_box_on_a_player_does_not_take_them_over():
+    """For one frame the detector draws a small box inside the player's own, with its feet a little further off."""
+    tr = track.Tracker()
+    for n in range(24):
+        spot = [(10 - .25 * n, .1 * n)]
+        if n == 10:
+            spot.append((spot[0][0] + .8, spot[0][1]))
+        elif n > 10:
+            spot[0] = (spot[0][0] + .8, spot[0][1])   # then only one box, where the small one was
+        tr.update(n / 12, spot, ["A"] * len(spot), [.8] * len(spot))
+    runs = tr.runs()
+    assert len(runs) == 1 and runs[0].t[0] == 0 and runs[0].t[-1] == 23 / 12
+
+
+def test_the_attacking_team_guess_compares_players_at_the_kick():
+    """An attacker first seen late has already run in, and must not pass for a defender."""
+    def run(team, x, t):
+        return {"team": team, "x": x, "path": [[t, x, 0], [2, 1, 0]]}
+    players = [run("A", x, 0) for x in (9, 10, 11)] + [run("A", 1, 1.2)] * 5 + [run("B", x, 0) for x in (3, 4, 5)]
+    assert auto.attacking(None, None, None, 0, None, None, players) == ("A", False)
+
+
+@pytest.mark.parametrize("other, lead, certain", [("A", .3, True), ("A", .03, False), ("B", .3, False)])
+def test_the_corner_taker_is_only_certain_when_both_sets_of_kits_agree(other, lead, certain):
+    from types import SimpleNamespace as N
+    img = np.full((720, 1280, 3), (40, 120, 40), np.uint8)
+    flat = pitch.PitchMap(np.array([[10., 0, 600], [0, 10, 300], [0, 0, 1]]), (1280, 720))
+    u, v = flat.to_image([(0, 30)])[0]
+    class Film:
+        at = staticmethod(lambda t: 0)
+        __getitem__ = lambda self, i: img
+    def finder(crop):        # someone standing in the middle, where the ball is
+        h, w = crop.shape[:2]
+        return [detect.Detection((w / 2 - 10, h / 2 - 50, w / 2 + 10, h / 2), .9)]
+    kits = N(judge=lambda looks: ("A", .3), second=N(judge=lambda looks: (other, lead)))
+    said = auto.attacking(Film(), N(first=0, maps=[flat]), np.array([0., 30.]), 1, finder, kits, [])
+    assert said == (("A", True) if certain else (None, False))
+
+
 def test_players_are_followed_when_the_camera_is_already_known(monkeypatch):
     """A fast zoom can defeat a second attempt at following the camera, so there must not be one."""
     from cornertracker import camera
@@ -462,7 +521,7 @@ def test_video_to_runs(client, tmp_path, monkeypatch):
     for s in sc:
         w.write(s[3])
     w.release()
-    monkeypatch.setattr(web, "_detector", synth.FakeDetector([s[4] for s in sc[::4]]))
+    monkeypatch.setattr(web, "_detector", synth.FakeDetector([s[4] for s in sc[::24 // web.FPS]]))
     monkeypatch.setattr(web.auto, "find_ball", lambda *a: ball.Flight())
     v = client.post("/api/video", files={"file": ("c.mp4", path.read_bytes())}).json()
     assert abs(v["seconds"] - 49 / 24) < .1
