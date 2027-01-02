@@ -76,6 +76,25 @@ When the last four small-ground clips were first tried, the tracker read none of
 
 Those three have now been used for fixes too, so they no longer count as unseen.
 
+**A second fair test, 2 January 2027.** Nine new Arsenal corners were run once, with the code frozen at `8de9868` and without the optional trained model. The side, kick and first touch were written down from the footage before looking at any result. **The pitch, side, kick and attacking team were right on all nine**, and four of the nine had nothing left to ask.
+
+| Clip | Side | Attacking | Kick (by eye) | First touch (by eye) |
+|---|---|---|---|---|
+| Arsenal v Bayern | right | right | 1.30 s (1.36) | 3.00 s (2.92), asks |
+| Arsenal v Wolves | right | right | 2.28 s (2.31) | **4.46 s (4.25), did not ask** |
+| Arsenal v Aston Villa | right | right, asks | 2.42 s (2.42) | 4.49 s (4.50) |
+| Portsmouth v Arsenal | right | right, asks | 3.26 s (3.33) | asks; cannot be told by eye either |
+| Chelsea v Arsenal, White's goal | right | right | 0.94 s (0.95) | 2.34 s (2.90), asks |
+| Inter v Arsenal | right | right | 0.12 s (0.14) | 2.77 s (2.73) |
+| Arsenal v Man Utd | right | right, asks | 0.94 s (1.01) | 2.91 s (2.90) |
+| Arsenal v Chelsea, Saliba's goal | right | right | 0.46 s (0.55) | 2.89 s (2.75), did not ask |
+| Arsenal v Chelsea, Timber's goal | right | right | 3.97 s (4.03) | 5.62 s (5.52) |
+
+- **These are easier clips than the first fair test.** They are all sharp top-level TV pictures of one team, from the same highlights video, and every one is a goal. Arsenal corners were also among the clips used for tuning. This says nothing new about small grounds.
+- **Teams are still wrong in crowds.** By eye, about 9 of the 120 or so players who could be told apart at the first touch had the wrong team. They are on Bayern, Wolves, Villa and Man Utd. Most are two players who crossed in the goalmouth and swapped markers. The tracker does not ask about these, and they change who counts as free.
+- **Some players in the goalmouth are missed**, most of all on Bayern.
+- **Grouping into routines did not work.** Of the nine, Villa and Man Utd were put together and the other seven were each left alone, although three went to the far post. Nine corners may be too few, but until now this had only been tried on simulated corners.
+
 Known weak spots are paint too faint to see, players packed in front of the goal, short corners, and takers hidden behind a defender, as in the South Shields clip.
 
 **Teams.** Every tracked player in the eight clips the tracker can read was labelled by eye, 143 in all. Seven were left out because the run mixes two players or cannot be told. Of the other 136:

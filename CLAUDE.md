@@ -49,7 +49,9 @@ Pitch coordinates are metres: x is the distance from the goal line into the pitc
 
 ## Where it stands
 
-12 real clips: 10 get a pitch, 2 do not (Southport v Bedford, where the paint is too faint, and Hitchin v Bury). In the only fair test so far, on 3 clips it had never seen, 0 of 3 worked unaided. Two of those work since the bugs were fixed. All 12 have now been used for tuning, so none can be used as a fair test again.
+12 real clips: 10 get a pitch, 2 do not (Southport v Bedford, where the paint is too faint, and Hitchin v Bury). In the first fair test, on 3 clips it had never seen, 0 of 3 worked unaided. Two of those work since the bugs were fixed. All 12 have now been used for tuning, so none can be used as a fair test again.
+
+Second fair test (2 January 2027, code at `8de9868`): 9 new Arsenal corners, all clear TV pictures. Pitch, side, kick (within 0.1 s) and attacking team right on all 9. First touch 0.2 s late on Wolves without asking. About 9 of 120 players on the wrong team, mostly swaps in the goalmouth. Once any of the nine is used for a fix, it stops being unseen: say so in the README.
 
 Last full check with `check_clips.py` (31 December 2026): 5 of 128 matched players on the wrong team, side right on all 10 readable clips, kick within 0.12 s on 8 of the 9 where it could be checked (Grimsby was 0.2 s early, and asked).
 
@@ -65,14 +67,14 @@ Last full check with `check_clips.py` (31 December 2026): 5 of 128 matched playe
 - Short corners are not handled at all.
 - Kicks can be missed or about 0.2 s early (Grimsby).
 - Speed: about 30 to 135 seconds a clip on two CPU cores.
-- Grouping corners into routines (`routines.py`) has only been tested on simulated corners, never on several real ones from the same team.
+- Grouping corners into routines (`routines.py`) does not work on real corners yet: of nine from Arsenal it paired two and left seven alone.
 
 ## Next steps, in order
 
 1. Read Veo footage. Miro is to collect two or three more normal corners filmed this way.
-2. Fix teams in crowded goalmouths, measured with `check_clips.py`.
-3. Collect 8 to 10 corners from one team and test the routines page on them.
-4. Run another fair test: freeze the code, run new clips once, and write down the result before fixing anything.
+2. Fix teams in crowded goalmouths, measured with `check_clips.py`. Most errors are two players who cross and swap markers.
+3. Make the routines page useful on the nine Arsenal corners, then try it on another team.
+4. Run a fair test on small-ground clips: freeze the code, run new clips once, and write down the result before fixing anything.
 
 ## Tried already
 
