@@ -45,7 +45,7 @@ A screenshot works too, but gives positions and no runs.
 | Players | `detect.py` | YOLOX on the full frame plus zoomed tiles, merged with NMS. In clips, most frames only search around known players. Anyone whose feet are off the pitch is dropped |
 | Teams | `teams.py` | Settled from each player's whole run: the full mix of colours in shirt and shorts, not the average, so stripes work. Frames where someone stands in the way count less |
 | Camera | `camera.py` | Optical flow and a RANSAC homography against a key frame |
-| Runs | `track.py` | A Kalman filter per player, in metres, that knows depth is less certain than width. ByteTrack-style two-pass matching, then smoothing and joining broken runs |
+| Runs | `track.py` | A Kalman filter per player, in metres, that knows depth is less certain than width. ByteTrack-style two-pass matching, then smoothing and joining broken runs. Each clip is followed twice: once to learn the kits, then again using them, so players who cross keep their own markers |
 | Routines | `routines.py` | Right-side corners mirrored, runs paired with the Hungarian algorithm, then hierarchical clustering |
 
 ## Tested so far
@@ -94,6 +94,23 @@ Those three have now been used for fixes too, so they no longer count as unseen.
 - **Teams are still wrong in crowds.** By eye, about 9 of the 120 or so players who could be told apart at the first touch had the wrong team. They are on Bayern, Wolves, Villa and Man Utd. Most are two players who crossed in the goalmouth and swapped markers. The tracker does not ask about these, and they change who counts as free.
 - **Some players in the goalmouth are missed**, most of all on Bayern.
 - **Grouping into routines did not work.** Of the nine, Villa and Man Utd were put together and the other seven were each left alone, although three went to the far post. Nine corners may be too few, but until now this had only been tried on simulated corners.
+
+**Fixing the swapped markers.** When two players cross and one is hidden, their marker could move to the other. The tracker was following players with a rough idea of the shirts taken from the first four frames. The full kit comparison, which is much better, was only used at the end. It now learns the kits first and follows the same sightings again, and never gives a sighting that is plainly one team to a player of the other.
+
+To measure it, 599 sightings from five moments in each of the nine clips were labelled by eye, starting from the machine's own guess and leaving out boxes that hold two players.
+
+| | Before | After |
+|---|---|---|
+| Wrong team, all five moments (of 599) | 36 | 19 |
+| Player not followed, all five moments | 29 | 31 |
+| Wrong team, at the first touch (of 123) | 11 | 4 |
+| Player not followed, at the first touch | 9 | 10 |
+
+**This was built on these nine clips, so they are no longer unseen**, and new clips may gain less. Five of the 19 left are one Wolves player whose pale green shirt is taken for grass. Two players on the same team can still swap, and this count cannot see that. Players glimpsed for only 0.4 s are now kept, and a few of those short runs mix two people.
+
+Seven of the older clips have team labels here. Five score the same as before, and Worcester and South Shields each score one worse (5 wrong of 113, was 3). Frame by frame, neither is a new mistake. The labels follow the old tracker's runs: in Worcester that run had mixed two players, and in South Shields the label is now compared with the player next to the right one.
+
+The side, kick, first touch, attacking team and questions asked came out the same as before on all 19 clips it was run on. Where the ball landed moved by up to about a metre on some, because it is taken from the player who reached it.
 
 Known weak spots are paint too faint to see, players packed in front of the goal, short corners, and takers hidden behind a defender, as in the South Shields clip.
 
