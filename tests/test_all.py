@@ -368,6 +368,36 @@ def test_striped_kits_are_told_apart(one, two):
     assert kits.judge([teams.look(_person(KITS[two], rng), (20, 15, 60, 115))] * 3)[0] == names[7]
 
 
+def test_a_hidden_player_does_not_hand_their_marker_to_an_opponent():
+    """A striped attacker vanishes behind a pink defender just as the defender comes into view."""
+    rng = np.random.default_rng(2)
+    def sight(kit):
+        return teams.look(_person(KITS[kit], rng), (20, 15, 60, 115))
+    log = []
+    for n in range(20):
+        t = n / 10
+        seen = [((4 + 3 * i, 12), "stripes") for i in range(4)] + [((4 + 3 * i, -12), "pink") for i in range(5)]
+        seen.append(((5, .2 * n), "stripes" if n < 10 else "pink"))   # one path, two people
+        xy, kits = zip(*seen)
+        log.append((t, np.array(xy, float), ["other"] * len(xy), [.9] * len(xy), None, None, [sight(k) for k in kits]))
+    rough = track.Tracker()
+    for s in log:
+        rough.update(*s)
+    assert len(rough.runs()) == 10            # the first pass takes them for one player
+    runs = track.again(rough, log).runs()
+    near = sorted((k for k in runs if abs(k.z[0][1]) < 5), key=lambda k: k.t[0])
+    assert len(runs) == 11 and [round(k.t[0], 1) for k in near] == [0, 1]
+    assert {near[0].team, near[1].team} == {"A", "B"}
+
+    # A and B must mean the same on both passes, even if the second would have named them the other way.
+    kits = rough.kits
+    other_way = track.Tracker(known=teams.Kits(kits.kits[::-1], kits.typical[::-1]))
+    for s in log:
+        other_way.update(*s)
+    flipped = {k.id: k.team for k in other_way.runs()}
+    assert all(flipped[k.id] == {"A": "B", "B": "A"}[k.team] for k in runs)
+
+
 def test_players_are_followed_when_the_camera_is_already_known(monkeypatch):
     """A fast zoom can defeat a second attempt at following the camera, so there must not be one."""
     from cornertracker import camera

@@ -198,6 +198,11 @@ class Kits:
             names[i] = TEAMS[t] if t >= 0 else "other"
         return cls(kits, typical), names
 
+    def swapped(self, other) -> bool:
+        """Whether our A is the other's B."""
+        like = np.einsum("azb,czb->ac", self.kits, other.kits)
+        return bool(like[0, 1] + like[1, 0] > like[0, 0] + like[1, 1])
+
     def judge(self, looks) -> tuple[str | None, float]:
         """The nearer kit for someone seen a few times, and by how much (0 to 1)."""
         looks = [k for k in looks if k.seen.any()]

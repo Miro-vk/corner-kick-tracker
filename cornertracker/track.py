@@ -5,6 +5,9 @@ player movement. Each player has a Kalman filter that knows how uncertain every
 sighting is: from a broadcast camera, depth is much less certain than side to
 side. Following ByteTrack, confident detections are matched first and weak ones
 then keep existing players alive through a crowd.
+
+A clip is followed twice. The first pass finds out what each team wears, and the
+second uses that to stop two players who cross from swapping markers (`again`).
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ MAX_SPEED = 9.5  # m/s
 ACCEL = 5.0      # m/s^2, how sharply players change speed
 GATE = 13.8      # chi-square, 2 degrees of freedom, 99.9%
 NEVER = 1e6
+CLEAR = .1       # how far a sighting must lean to one kit, allowing for anyone in the way, to rule out the other team
 
 
 @dataclass
@@ -56,12 +60,12 @@ class Track:
             s[2:] *= MAX_SPEED / speed
         return s, F @ self.P @ F.T + Q
 
-    def add(self, t, z, R, team, box=None, look=None):
+    def add(self, t, z, R, team, box=None, look=None, weight=1.0):
         s, P = self.predict(t)
         K = P[:, :2] @ np.linalg.inv(P[:2, :2] + R)
         self.s, self.P = s + K @ (z - s[:2]), P - K @ P[:2]
         self.t.append(t); self.z.append(z); self.R.append(R)
-        self.votes[team] = self.votes.get(team, 0) + 1
+        self.votes[team] = self.votes.get(team, 0) + weight
         self.box = box
         if look is not None:
             self.looks.append(look)
@@ -103,8 +107,9 @@ def _blocks(A, B):
 
 
 class Tracker:
-    def __init__(self, high=.45, patience=1.2):
+    def __init__(self, high=.45, patience=1.2, known=None):
         self.high, self.patience = high, patience
+        self.known = known                  # kits learned on an earlier pass
         self.live: list[Track] = []
         self.done: list[Track] = []
         self.kits = None                    # both teams' kits, known once runs() is called
@@ -114,18 +119,28 @@ class Tracker:
         xy, scores = np.asarray(xy, float).reshape(-1, 2), np.asarray(scores, float)
         cov = np.tile(np.eye(2) * .04, (len(xy), 1, 1)) if cov is None else np.asarray(cov)
         cov = cov + np.eye(2) * .15**2  # feet are never exactly under the player
-        obs = [(xy[i], cov[i], teams[i], boxes[i] if boxes is not None else None, looks[i] if looks else None) for i in range(len(xy))]
+        sure = [0.0] * len(xy)
+        if self.known and looks:
+            judged = [self.known.judge([k]) for k in looks]
+            teams = [name or "other" for name, _ in judged]
+            sure = [lean * k.clear for (_, lean), k in zip(judged, looks)]
+        obs = [(xy[i], cov[i], (teams[i], sure[i]), boxes[i] if boxes is not None else None, looks[i] if looks else None) for i in range(len(xy))]
         self.done += [k for k in self.live if t - k.t[-1] > self.patience]
         self.live = [k for k in self.live if t - k.t[-1] <= self.patience]
         left = self._match(t, self.live, [i for i in range(len(obs)) if scores[i] >= self.high], obs)
         rest = [k for k in self.live if k.t[-1] < t]
         self._match(t, rest, [i for i in range(len(obs)) if scores[i] < self.high], obs)
         for i in left:
-            z, R, team, box, look = obs[i]
+            z, R, (team, sure), box, look = obs[i]
             # A second box on a player who already has one is not a new player.
-            if any(k.t[-1] == t and np.linalg.norm(k.z[-1] - z) < .6 for k in self.live):
+            # Unless it is plainly the other team: then it is someone marking them.
+            if any(k.t[-1] == t and np.linalg.norm(k.z[-1] - z) < .6
+                   and not (sure >= CLEAR and {team, k.team} == {"A", "B"}) for k in self.live):
                 continue
-            self.live.append(Track(len(self.live) + len(self.done), [t], [z], [R], {team: 1}, box, looks=[look] if look else []))
+            self.live.append(Track(len(self.live) + len(self.done), [t], [z], [R], {team: self._weight(sure)}, box, looks=[look] if look else []))
+
+    def _weight(self, sure):
+        return .05 + sure if self.known else 1.0
 
     def _match(self, t, tracks, idx, obs):
         if not tracks or not idx:
@@ -135,7 +150,7 @@ class Tracker:
             s, P = k.predict(t)
             reach = 1.0 + MAX_SPEED * (t - k.t[-1])
             for b, i in enumerate(idx):
-                z, R, team, box, look = obs[i]
+                z, R, (team, sure), box, look = obs[i]
                 d, S = z - s[:2], P[:2, :2] + R
                 m = d @ np.linalg.solve(S, d)
                 if m > GATE or np.linalg.norm(z - k.z[-1]) > reach + 2 * np.sqrt(np.trace(R)):
@@ -143,6 +158,8 @@ class Tracker:
                 # The usual likelihood cost. The log term stops a lost, very
                 # uncertain track from stealing someone else's detection.
                 c = m + np.log(np.linalg.det(S))
+                if sure >= CLEAR and {team, k.team} == {"A", "B"}:
+                    continue  # plainly the other kit, so leave this player unseen for now
                 if team != k.team:
                     c += 9 if "other" not in (team, k.team) else 4
                 cost[a, b] = c
@@ -150,16 +167,25 @@ class Tracker:
         used = set()
         for a, b in zip(*linear_sum_assignment(np.where(cost < NEVER, cost - 100, 0))):
             if cost[a, b] < NEVER:
-                z, R, team, box, look = obs[idx[b]]
-                tracks[a].add(t, z, R, team, box, look)
+                z, R, (team, sure), box, look = obs[idx[b]]
+                tracks[a].add(t, z, R, team, box, look, self._weight(sure))
                 used.add(idx[b])
         return [i for i in idx if i not in used]
 
     def runs(self, min_seconds=.6) -> list[Track]:
         ks = stitch(self.done + self.live)
-        ks = [k for k in ks if k.t[-1] - k.t[0] >= min_seconds and len(k.t) >= 4]
+        need = 4
+        if self.known:  # the kit is known, so a player glimpsed in a crowd can be trusted sooner
+            need, min_seconds = 3, min(min_seconds, .4)
+        ks = [k for k in ks if k.t[-1] - k.t[0] >= min_seconds and len(k.t) >= need]
         if any(k.looks for k in ks):
             self.kits, names = Kits.sort([k.looks for k in ks])
+            if self.known:
+                # Keep the first pass's letters, and its kits: they were learned from messier
+                # runs, which makes them better at reading a small, blurred corner taker.
+                if self.kits and self.kits.swapped(self.known):
+                    names = [{"A": "B", "B": "A"}.get(n, n) for n in names]
+                self.kits = self.kits and self.known
             for k, name in zip(ks, names):
                 k.side = name if self.kits else None
         return ks
@@ -202,7 +228,7 @@ def follow(frames, pitch, detector, full_every=6, progress=None, known=None, mar
     """
     from .camera import CameraTracker
     cam = model = None
-    tr, maps, seen = Tracker(), [], []
+    tr, maps, seen, sightings = Tracker(), [], [], []
     for n, (t, img) in enumerate(frames):
         if known is not None:
             pitch = known[n]
@@ -223,15 +249,35 @@ def follow(frames, pitch, detector, full_every=6, progress=None, known=None, mar
             model = new.like(model) if new and model else new or model
         teams = [model.assign(c) if model else "other" for c in cols]
         feet = [d.foot for d in dets]
-        tr.update(t, pitch.to_pitch(feet) if dets else [], teams, [d.score for d in dets],
-                  pitch.spread(feet) if dets else None, last,
-                  [look(img, b, last) for b in last])
+        sightings.append((t, pitch.to_pitch(feet) if dets else [], teams, [d.score for d in dets],
+                          pitch.spread(feet) if dets else None, last,
+                          [look(img, b, last) for b in last]))
+        tr.update(*sightings[-1])
         maps.append((t, pitch))
         if mark == n + 1:
             tr.early = deepcopy(tr)
         if progress:
             progress(t)
-    return tr, maps
+    return again(tr, sightings, mark), maps
+
+
+def again(tr, sightings, mark=None):
+    """Follow the same sightings a second time, now that both kits are known.
+
+    The first pass only has a rough idea of the shirts, so when two players cross
+    and one is hidden, their marker can move to the other. This time a sighting that
+    is plainly one team is never given to a player of the other.
+    """
+    kits = deepcopy(tr.early or tr)
+    kits.runs()
+    if kits.kits is None:
+        return tr
+    new = Tracker(known=kits.kits)
+    for n, s in enumerate(sightings):
+        new.update(*s)
+        if mark == n + 1:
+            new.early = deepcopy(new)
+    return new
 
 
 def _ahead(k, t, pitch):

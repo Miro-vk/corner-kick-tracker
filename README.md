@@ -45,7 +45,7 @@ A screenshot works too, but gives positions and no runs.
 | Players | `detect.py` | YOLOX on the full frame plus zoomed tiles, merged with NMS. In clips, most frames only search around known players. Anyone whose feet are off the pitch is dropped |
 | Teams | `teams.py` | Settled from each player's whole run: the full mix of colours in shirt and shorts, not the average, so stripes work. Frames where someone stands in the way count less |
 | Camera | `camera.py` | Optical flow and a RANSAC homography against a key frame |
-| Runs | `track.py` | A Kalman filter per player, in metres, that knows depth is less certain than width. ByteTrack-style two-pass matching, then smoothing and joining broken runs |
+| Runs | `track.py` | A Kalman filter per player, in metres, that knows depth is less certain than width. ByteTrack-style two-pass matching, then smoothing and joining broken runs. Each clip is followed twice: once to learn the kits, then again using them, so players who cross keep their own markers |
 | Routines | `routines.py` | Right-side corners mirrored, runs paired with the Hungarian algorithm, then hierarchical clustering |
 
 ## Tested so far
@@ -75,6 +75,44 @@ When the last four small-ground clips were first tried, the tracker read none of
 | Hitchin v Bury, Veo camera, short corner | pitch not found, asks | the same |
 
 Those three have now been used for fixes too, so they no longer count as unseen.
+
+**A second fair test, 2 January 2027.** Nine new Arsenal corners were run once, with the code frozen at `8de9868` and without the optional trained model. The side, kick and first touch were written down from the footage before looking at any result. **The pitch, side, kick and attacking team were right on all nine**, and four of the nine had nothing left to ask.
+
+| Clip | Side | Attacking | Kick (by eye) | First touch (by eye) |
+|---|---|---|---|---|
+| Arsenal v Bayern | right | right | 1.30 s (1.36) | 3.00 s (2.92), asks |
+| Arsenal v Wolves | right | right | 2.28 s (2.31) | **4.46 s (4.25), did not ask** |
+| Arsenal v Aston Villa | right | right, asks | 2.42 s (2.42) | 4.49 s (4.50) |
+| Portsmouth v Arsenal | right | right, asks | 3.26 s (3.33) | asks; cannot be told by eye either |
+| Chelsea v Arsenal, White's goal | right | right | 0.94 s (0.95) | 2.34 s (2.90), asks |
+| Inter v Arsenal | right | right | 0.12 s (0.14) | 2.77 s (2.73) |
+| Arsenal v Man Utd | right | right, asks | 0.94 s (1.01) | 2.91 s (2.90) |
+| Arsenal v Chelsea, Saliba's goal | right | right | 0.46 s (0.55) | 2.89 s (2.75), did not ask |
+| Arsenal v Chelsea, Timber's goal | right | right | 3.97 s (4.03) | 5.62 s (5.52) |
+
+- **These are easier clips than the first fair test.** They are all sharp top-level TV pictures of one team, from the same highlights video, and every one is a goal. Arsenal corners were also among the clips used for tuning. This says nothing new about small grounds.
+- **Teams are still wrong in crowds.** By eye, about 9 of the 120 or so players who could be told apart at the first touch had the wrong team. They are on Bayern, Wolves, Villa and Man Utd. Most are two players who crossed in the goalmouth and swapped markers. The tracker does not ask about these, and they change who counts as free.
+- **Some players in the goalmouth are missed**, most of all on Bayern.
+- **Grouping into routines did not work.** Of the nine, Villa and Man Utd were put together and the other seven were each left alone, although three went to the far post. Nine corners may be too few, but until now this had only been tried on simulated corners.
+
+**Fixing the swapped markers.** When two players cross and one is hidden, their marker could move to the other. The tracker was following players with a rough idea of the shirts taken from the first four frames. The full kit comparison, which is much better, was only used at the end. It now learns the kits first and follows the same sightings again, and never gives a sighting that is plainly one team to a player of the other.
+
+To measure it, 599 sightings from five moments in each of the nine clips were labelled by eye, starting from the machine's own guess and leaving out boxes that hold two players.
+
+| | Before | After |
+|---|---|---|
+| Wrong team, all five moments (of 599) | 36 | 19 |
+| Player not followed, all five moments | 29 | 31 |
+| Wrong team, at the first touch (of 123) | 11 | 4 |
+| Player not followed, at the first touch | 9 | 10 |
+
+**This was built on these nine clips, so they are no longer unseen**, and new clips may gain less. Five of the 19 left are one Wolves player whose pale green shirt is taken for grass. Two players on the same team can still swap, and this count cannot see that. Players glimpsed for only 0.4 s are now kept, and a few of those short runs mix two people.
+
+The same count was then made on four older clips the fix was not built on (Fulham, Burnley, Newcastle and Hull), 214 sightings in all. Wrong team went from 7 to 4 and not followed from 11 to 9. Burnley gained most (4 to 1) and Newcastle got one worse (2 to 3). These clips had been used for earlier tuning, and their short runs were looked at during this fix, so this is a fairer check but not a fair test.
+
+Seven of the older clips have team labels here. Five score the same as before, and Worcester and South Shields each score one worse (5 wrong of 113, was 3). Frame by frame, neither is a new mistake. The labels follow the old tracker's runs: in Worcester that run had mixed two players, and in South Shields the label is now compared with the player next to the right one.
+
+The side, kick, first touch, attacking team and questions asked came out the same as before on all 19 clips it was run on. Where the ball landed moved by up to about a metre on some, because it is taken from the player who reached it.
 
 Known weak spots are paint too faint to see, players packed in front of the goal, short corners, and takers hidden behind a defender, as in the South Shields clip.
 
