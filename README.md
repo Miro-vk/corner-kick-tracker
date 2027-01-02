@@ -108,6 +108,8 @@ To measure it, 599 sightings from five moments in each of the nine clips were la
 
 **This was built on these nine clips, so they are no longer unseen**, and new clips may gain less. Five of the 19 left are one Wolves player whose pale green shirt is taken for grass. Two players on the same team can still swap, and this count cannot see that. Players glimpsed for only 0.4 s are now kept, and a few of those short runs mix two people.
 
+The same count was then made on four older clips the fix was not built on (Fulham, Burnley, Newcastle and Hull), 214 sightings in all. Wrong team went from 7 to 4 and not followed from 11 to 9. Burnley gained most (4 to 1) and Newcastle got one worse (2 to 3). These clips had been used for earlier tuning, and their short runs were looked at during this fix, so this is a fairer check but not a fair test.
+
 Seven of the older clips have team labels here. Five score the same as before, and Worcester and South Shields each score one worse (5 wrong of 113, was 3). Frame by frame, neither is a new mistake. The labels follow the old tracker's runs: in Worcester that run had mixed two players, and in South Shields the label is now compared with the player next to the right one.
 
 The side, kick, first touch, attacking team and questions asked came out the same as before on all 19 clips it was run on. Where the ball landed moved by up to about a metre on some, because it is taken from the player who reached it.
